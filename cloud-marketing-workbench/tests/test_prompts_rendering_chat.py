@@ -136,10 +136,12 @@ def test_rendered_assets_have_required_dimensions_and_quality(generated_campaign
         assert Path(asset["path"]).with_suffix(".svg").exists()
 
 
-def test_rendering_never_adds_software_marketing_material_label():
+def test_rendering_never_adds_fixed_marketing_labels_or_capability_footer():
     source = inspect.getsource(compose_asset)
     assert "软件产品 · 营销素材" not in source
     assert "软件产品.营销素材" not in source
+    assert 'product["capabilities"]' not in source
+    assert "height - 182" not in source
 
 
 def test_visual_review_retries_twice_before_success(app_services):

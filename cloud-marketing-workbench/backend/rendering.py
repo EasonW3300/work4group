@@ -68,14 +68,7 @@ def compose_asset(background_bytes: bytes, product: dict, channel: str, title: s
     for line in body_lines:
         draw.text((92, y), line, font=body_font, fill=(245, 248, 255, 220))
         y += int(body_font.size * 1.55)
-    draw.rounded_rectangle((90, height - 182, width - 90, height - 92), radius=28, fill=(255, 255, 255, 225))
-    footer_font = _font(27 if channel == "xiaohongshu" else 25)
-    footer = " · ".join(product["capabilities"][:2])
-    footer_lines = _wrap(draw, footer, footer_font, width - 250, 2)
-    fy = height - 160
-    for line in footer_lines:
-        draw.text((126, fy), line, font=footer_font, fill=(25, 35, 62, 255))
-        fy += int(footer_font.size * 1.35)
+    # Keep the lower artwork untouched; product capabilities belong to the editable copy, not a fixed image footer.
     final = Image.alpha_composite(background.convert("RGBA"), overlay).convert("RGB")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     final.save(output_path, "PNG", optimize=True)
@@ -92,7 +85,6 @@ def compose_asset(background_bytes: bytes, product: dict, channel: str, title: s
 <rect x="56" y="56" width="{width - 112}" height="{height - 112}" rx="36" fill="#061020" fill-opacity=".28" stroke="#fff" stroke-opacity=".18"/>
 <text x="90" y="218" fill="#fff" fill-opacity=".82" font-family="Noto Sans SC, sans-serif" font-size="{name_font.size}">{html.escape(product['name'])}</text>
 <text x="88" y="{255 + title_font.size}" fill="#fff" font-family="Noto Sans SC, sans-serif" font-weight="700" font-size="{title_font.size}">{svg_title}</text>
-<rect x="90" y="{height - 182}" width="{width - 180}" height="90" rx="28" fill="#fff" fill-opacity=".9"/>
 </svg>''',
         encoding="utf-8",
     )
