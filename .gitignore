@@ -1,0 +1,28 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Runtime data and generated files
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+cloud-marketing-workbench/backend/data/assets/
+cloud-marketing-workbench/backend/data/exports/
+
+# Local archives and operating-system metadata
+*.zip
+.DS_Store
+
+# Editors
+.idea/
+.vscode/

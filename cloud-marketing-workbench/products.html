@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>产品列表 · 云产品营销内容工作台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="products">
+  <button class="icon-button mobile-nav-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-mobile-nav-toggle data-od-id="products-mobile-navigation"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+  <div class="mobile-nav-backdrop" data-mobile-nav-backdrop></div>
+  <div class="app-shell">
+    <div data-sidebar-host></div>
+    <main class="page-main" data-od-id="products-page">
+      <div class="page-content">
+        <header class="page-header" data-od-id="products-header">
+          <div class="page-heading">
+            <p class="eyebrow">产品列表 · <span data-source-label>演示目录</span></p>
+            <h1 data-od-id="products-title">选择要推广的产品</h1>
+            <p class="lead">查看产品定位、核心能力与适用场景，再为对应产品生成两套可编辑营销内容。</p>
+          </div>
+          <div class="toolbar" data-od-id="products-actions">
+            <a class="btn btn-secondary" href="content-library.html" data-od-id="products-view-generated">查看已生成的营销内容</a>
+            <a class="btn btn-secondary" href="home.html" data-od-id="products-back-home">返回首页</a>
+          </div>
+        </header>
+
+        <section class="product-grid" aria-label="产品列表" data-products-grid data-od-id="products-grid"></section>
+
+        <section class="card empty-state" data-empty-state hidden data-od-id="products-empty-state">
+          <h2>请选择有效的产品来源</h2>
+          <p>当前地址没有包含可识别的来源信息。</p>
+          <a class="btn btn-secondary" href="home.html" data-od-id="products-empty-back">返回产品中心</a>
+        </section>
+
+        <p class="demo-note" data-od-id="products-demo-notice">页面内容为公开产品资料经提炼后的固定快照，正式使用前请以对应产品官方资料为准。</p>
+      </div>
+    </main>
+  </div>
+  <div class="modal-root" data-modal-root></div>
+  <div class="toast-region" aria-live="polite" aria-atomic="false" data-toast-region></div>
+  <script src="product-data.js"></script>
+  <script src="state.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

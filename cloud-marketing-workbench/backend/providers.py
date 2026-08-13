@@ -1,0 +1,389 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+from abc import ABC, abstractmethod
+from io import BytesIO
+from typing import Any
+
+import httpx
+from PIL import Image, ImageDraw
+
+# httpx calls Qwen's OpenAI-compatible text endpoint and native image endpoint with explicit timeouts.
+# Pillow creates deterministic offline mock images; OpenAI is imported lazily for its optional provider.
+
+
+def _parse_json_text(value: str) -> dict[str, Any]:
+    """Parse a model JSON response while tolerating an otherwise harmless Markdown fence."""
+    text = value.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", text, flags=re.DOTALL)
+        if not match:
+            raise RuntimeError("模型未返回有效 JSON") from None
+        payload = json.loads(match.group(0))
+    if not isinstance(payload, dict):
+        raise RuntimeError("模型 JSON 顶层必须是对象")
+    return payload
+
+
+class ModelProvider(ABC):
+    text_model = "mock-text"
+    image_model = "mock-image"
+
+    @abstractmethod
+    def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
+        raise NotImplementedError
+
+    @abstractmethod
+    def route_chat(self, message: str, campaign: dict) -> dict:
+        raise NotImplementedError
+
+    def review_visual(self, image_bytes: bytes, product: dict, channel: str) -> dict:
+        return {"commercial_score": 90, "relevance_score": 92, "blocking_issues": [], "notes": "基础文件与版式检测通过"}
+
+    def review_copy(self, title: str, copy: str, product: dict, channel: str) -> dict:
+        issues = []
+        if not title or len(title) > 20:
+            issues.append("标题必须为1至20字")
+        if not copy.strip():
+            issues.append("文案不能为空")
+        return {"score": 92 if not issues else 60, "blocking_issues": issues, "suggestions": issues, "issue_source": "copy", "notes": "文案事实与格式审核完成"}
+
+    def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
+        return {"score": 91, "blocking_issues": [], "suggestions": [], "issue_source": "none", "notes": "图文一致性与渠道适配审核通过"}
+
+
+class MockProvider(ModelProvider):
+    """Deterministic provider used for local demos and all regular tests."""
+
+    def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
+        title = f"{product['name']}，让工作更安心"[:20]
+        facts = "、".join(product["capabilities"][:3])
+        if channel == "xiaohongshu":
+            copy = (
+                f"如果你正在寻找更省心的{product['name']}使用方式，可以先从它的核心价值开始了解。"
+                f"它面向{'、'.join(product['target_users'][:2])}，重点提供{facts}等能力。"
+                f"整个产品定位清晰，强调真实工作场景中的效率与可控性。当前为第{revision}版营销草稿，"
+                "适合用于产品介绍与体验引导；正式发布前请结合实际业务资料再次审核，避免超出产品能力边界。"
+            )
+        else:
+            copy = (
+                f"{product['name']}是一款面向{'、'.join(product['target_users'])}的软件产品。{product['positioning']}"
+                f"围绕实际使用过程，产品提供{facts}等核心能力。{product['function_text']}"
+                "对于希望提升工作效率、降低使用门槛并保持过程可控的团队而言，这些能力可以帮助其建立更清晰的工作路径。"
+                f"本内容为第{revision}版营销草稿，旨在以克制、可信的方式呈现产品定位和适用范围。"
+                "正式对外发布前，仍需由产品、品牌与合规人员核对功能边界、渠道格式和视觉素材，确保所有表述与官方资料一致。"
+            )
+        return {"title": title, "copy": copy, "model": self.text_model}
+
+    def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
+        width, height = size
+        primary = product["theme"]["primary"]
+        accent = product["theme"]["accent"]
+        image = Image.new("RGB", size, primary)
+        draw = ImageDraw.Draw(image, "RGBA")
+        for y in range(height):
+            ratio = y / max(height - 1, 1)
+            base = tuple(int(primary[index:index + 2], 16) for index in (1, 3, 5))
+            color = tuple(int(value * (0.68 + 0.32 * (1 - ratio))) for value in base)
+            draw.line((0, y, width, y), fill=(*color, 255))
+        accent_rgb = tuple(int(accent[index:index + 2], 16) for index in (1, 3, 5))
+        offset = (revision * 37) % max(width // 5, 1)
+        draw.ellipse((width * .48 + offset, height * .18, width * 1.02, height * .70), fill=(*accent_rgb, 90))
+        draw.ellipse((width * .58, height * .35, width * .92, height * .72), outline=(255, 255, 255, 90), width=max(3, width // 260))
+        for index in range(5):
+            x = int(width * (.48 + index * .085))
+            y = int(height * (.28 + (index % 2) * .12))
+            draw.line((x, y, int(width * .82), int(height * .56)), fill=(255, 255, 255, 70), width=max(2, width // 400))
+            draw.ellipse((x - 10, y - 10, x + 10, y + 10), fill=(255, 255, 255, 150))
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        return buffer.getvalue()
+
+    def route_chat(self, message: str, campaign: dict) -> dict:
+        text = message.strip()
+        channel = None
+        if "小红书" in text or "海报" in text:
+            channel = "xiaohongshu"
+        elif "通用" in text or "介绍图" in text:
+            channel = "general"
+        image_words = ("图片", "海报", "介绍图", "颜色", "视觉", "背景", "风格")
+        copy_words = ("文案", "正文", "文字", "语气", "字数")
+        title_words = ("标题",)
+        wants_image = any(word in text for word in image_words)
+        wants_copy = any(word in text for word in copy_words)
+        wants_title = any(word in text for word in title_words)
+        wants_bundle = any(word in text for word in ("整套重新生成", "全部重新生成", "整体重新生成"))
+        adjustment_words = ("调整", "修改", "改变", "更换", "换成", "重新生成", "优化")
+        is_adjustment = wants_image or wants_copy or wants_title or wants_bundle or ("素材" in text and any(word in text for word in adjustment_words))
+        targets = [name for name, wanted in (("image", wants_image), ("title", wants_title), ("copy", wants_copy)) if wanted]
+        if wants_bundle:
+            targets = ["image", "title", "copy"]
+        if not is_adjustment:
+            return {"type": "REJECT", "reply": "很抱歉，您的输出不涉及图片或文案的内容调整", "is_material_adjustment": False, "channel": channel, "targets": [], "needs_clarification": False}
+        if not channel:
+            return {"type": "CLARIFY", "reply": "请说明要调整“小红书”还是“通用平台”内容。", "is_material_adjustment": True, "channel": None, "targets": targets, "needs_clarification": True}
+        if not targets:
+            return {"type": "CLARIFY", "reply": "请说明要调整图片、标题还是文案。", "is_material_adjustment": True, "channel": channel, "targets": [], "needs_clarification": True}
+        if wants_bundle:
+            action_type = "REGENERATE_BUNDLE"
+        else:
+            action_type = "ADJUST_FIELDS"
+        preserve_fields = [field for field in ("image", "title", "copy") if field not in targets]
+        return {
+            "type": action_type,
+            "reply": "我已整理修改计划，请确认后执行。",
+            "is_material_adjustment": True,
+            "channel": channel,
+            "targets": targets,
+            "instruction": text,
+            "preserve_fields": preserve_fields,
+            "needs_clarification": False,
+        }
+
+
+class OpenAIProvider(MockProvider):
+    text_model: str
+    image_model: str
+
+    def __init__(self, text_model: str, image_model: str):
+        from openai import OpenAI
+
+        self.client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+        self.text_model = text_model
+        self.image_model = image_model
+
+    def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
+        response = self.client.responses.create(model=self.text_model, input=prompt)
+        payload = json.loads(response.output_text)
+        payload["title"] = "".join(payload.get("title", ""))[:20]
+        payload["model"] = self.text_model
+        return payload
+
+    def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
+        response = self.client.images.generate(model=self.image_model, prompt=prompt, size="1024x1536" if channel == "xiaohongshu" else "1024x1024")
+        item = response.data[0]
+        if getattr(item, "b64_json", None):
+            return base64.b64decode(item.b64_json)
+        raise RuntimeError("图像接口未返回可用的 base64 图片")
+
+    def route_chat(self, message: str, campaign: dict) -> dict:
+        # The model proposes a constrained operation only; CampaignService owns confirmation and writes.
+        context = json.dumps(campaign, ensure_ascii=False, default=str)
+        prompt = f"""你是营销素材调整路由器。根据用户要求和当前草稿返回一个 JSON 对象，不要输出 Markdown。
+返回字段：type、reply、is_material_adjustment、channel、targets、instruction、preserve_fields、needs_clarification。
+type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel 只能是 xiaohongshu、general 或 null；targets 只能包含 image、title、copy。
+与营销图片、标题、文案调整无关时使用 REJECT，reply 必须是“很抱歉，您的输出不涉及图片或文案的内容调整”。目标或渠道不明确时必须 CLARIFY；你只能提出计划，不能声称已修改数据。
+当前数据：{context}
+用户要求：{message}"""
+        response = self.client.responses.create(model=self.text_model, input=prompt)
+        payload = json.loads(response.output_text)
+        if payload.get("type") not in {"ADJUST_FIELDS", "REGENERATE_BUNDLE", "CLARIFY", "REJECT"}:
+            raise RuntimeError("路由模型返回了不支持的操作")
+        if payload["type"] == "REJECT":
+            payload.update({"reply": "很抱歉，您的输出不涉及图片或文案的内容调整", "is_material_adjustment": False, "channel": None, "targets": [], "needs_clarification": False})
+        targets = list(dict.fromkeys(payload.get("targets", [])))
+        if any(target not in {"image", "title", "copy"} for target in targets):
+            raise RuntimeError("路由模型返回了不支持的调整字段")
+        payload["targets"] = targets
+        payload["preserve_fields"] = [field for field in ("image", "title", "copy") if field not in targets]
+        if payload["type"] in {"ADJUST_FIELDS", "REGENERATE_BUNDLE"} and (payload.get("channel") not in {"xiaohongshu", "general"} or not targets):
+            payload.update({"type": "CLARIFY", "reply": "请明确要调整的渠道，以及图片、标题或文案。", "needs_clarification": True})
+        return payload
+
+    def review_copy(self, title: str, copy: str, product: dict, channel: str) -> dict:
+        prompt = f"""审核营销标题和文案，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source 固定为 copy、notes。
+检查标题不超过20字、标题和正文是否完整通顺；不得虚构产品快照中没有的产品功能和客户案例。不要审核正文字数、渠道营销语气、敏感或夸大表达，也不要因为新增性能指标或效果承诺而阻断。
+渠道：{channel}\n产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
+        return json.loads(self.client.responses.create(model=self.text_model, input=prompt).output_text)
+
+    def review_visual(self, image_bytes: bytes, product: dict, channel: str) -> dict:
+        encoded = base64.b64encode(image_bytes).decode("ascii")
+        prompt = (
+            "审核这张软件/SaaS 营销图片并只返回 JSON：commercial_score 和 relevance_score 为 0-100，"
+            "blocking_issues 为字符串数组，notes 为简短中文。检查商业完成度、产品相关性、图文一致性、"
+            "乱码、水印、Logo、虚构界面与明显伪影。产品资料：" + json.dumps(product, ensure_ascii=False)
+        )
+        response = self.client.responses.create(
+            model=self.text_model,
+            input=[{"role": "user", "content": [
+                {"type": "input_text", "text": prompt},
+                {"type": "input_image", "image_url": f"data:image/png;base64,{encoded}"},
+            ]}],
+        )
+        return json.loads(response.output_text)
+
+    def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
+        encoded = base64.b64encode(image_bytes).decode("ascii")
+        prompt = f"""审核最终软件营销素材，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source(copy、image、both或none)、notes。
+检查图文一致性、渠道适配、产品相关性、语义冲突和整体商业可用性。渠道：{channel}
+产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
+        response = self.client.responses.create(model=self.text_model, input=[{"role": "user", "content": [
+            {"type": "input_text", "text": prompt}, {"type": "input_image", "image_url": f"data:image/png;base64,{encoded}"},
+        ]}])
+        return json.loads(response.output_text)
+
+
+class QwenProvider(OpenAIProvider):
+    """Alibaba Cloud Model Studio provider using compatible chat and native image APIs."""
+
+    def __init__(
+        self,
+        text_model: str,
+        image_model: str,
+        vision_model: str,
+        text_base_url: str,
+        image_endpoint: str,
+        api_key: str | None = None,
+        http_client: httpx.Client | None = None,
+    ):
+        # Qwen image generation is not OpenAI Images compatible, so both protocols share one HTTP client.
+        self.api_key = api_key or os.environ.get("DASHSCOPE_API_KEY", "")
+        self.text_model = text_model
+        self.image_model = image_model
+        self.vision_model = vision_model
+        self.text_endpoint = f"{text_base_url.rstrip('/')}/chat/completions"
+        self.image_endpoint = image_endpoint
+        self.http = http_client or httpx.Client(timeout=httpx.Timeout(240.0, connect=20.0))
+
+    @property
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+
+    def _chat_json(self, prompt: str, *, image_bytes: bytes | None = None) -> dict[str, Any]:
+        model = self.vision_model if image_bytes is not None else self.text_model
+        if image_bytes is None:
+            content: str | list[dict[str, Any]] = prompt
+        else:
+            encoded = base64.b64encode(image_bytes).decode("ascii")
+            content = [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+            ]
+        # Non-thinking mode reduces cost and prevents hidden reasoning from contaminating strict JSON output.
+        response = self.http.post(
+            self.text_endpoint,
+            headers=self._headers,
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": content}],
+                "response_format": {"type": "json_object"},
+                "enable_thinking": False,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+        try:
+            message = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as error:
+            raise RuntimeError("千问文本接口未返回有效消息") from error
+        return _parse_json_text(message)
+
+    def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
+        payload = self._chat_json(prompt)
+        payload["title"] = str(payload.get("title", ""))[:20]
+        payload["copy"] = str(payload.get("copy", ""))
+        payload["model"] = self.text_model
+        return payload
+
+    def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
+        width, height = size
+        # The native Qwen Image contract uses `width*height` and returns a short-lived download URL.
+        response = self.http.post(
+            self.image_endpoint,
+            headers=self._headers,
+            json={
+                "model": self.image_model,
+                "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
+                "parameters": {
+                    "size": f"{width}*{height}",
+                    "n": 1,
+                    "prompt_extend": True,
+                    "prompt_extend_mode": "agent",
+                    "watermark": False,
+                },
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+        try:
+            item = data["output"]["choices"][0]["message"]["content"][0]
+            image_url = item.get("image") or item.get("image_url")
+        except (KeyError, IndexError, TypeError, AttributeError) as error:
+            raise RuntimeError("千问生图接口未返回有效图片地址") from error
+        if not image_url:
+            raise RuntimeError("千问生图接口未返回有效图片地址")
+        image_response = self.http.get(image_url)
+        image_response.raise_for_status()
+        if not image_response.content:
+            raise RuntimeError("千问生成图片下载结果为空")
+        return image_response.content
+
+    def route_chat(self, message: str, campaign: dict) -> dict:
+        context = json.dumps(campaign, ensure_ascii=False, default=str)
+        prompt = f"""你是营销素材调整路由器。根据用户要求和当前草稿返回一个 JSON 对象，不要输出 Markdown。
+返回字段：type、reply、is_material_adjustment、channel、targets、instruction、preserve_fields、needs_clarification。
+type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel 只能是 xiaohongshu、general 或 null；targets 只能包含 image、title、copy。
+与营销图片、标题、文案调整无关时使用 REJECT，reply 必须是“很抱歉，您的输出不涉及图片或文案的内容调整”。目标或渠道不明确时必须 CLARIFY；你只能提出计划，不能声称已修改数据。
+当前数据：{context}
+用户要求：{message}"""
+        payload = self._chat_json(prompt)
+        if payload.get("type") not in {"ADJUST_FIELDS", "REGENERATE_BUNDLE", "CLARIFY", "REJECT"}:
+            raise RuntimeError("路由模型返回了不支持的操作")
+        if payload["type"] == "REJECT":
+            payload.update({"reply": "很抱歉，您的输出不涉及图片或文案的内容调整", "is_material_adjustment": False, "channel": None, "targets": [], "needs_clarification": False})
+        targets = list(dict.fromkeys(payload.get("targets", [])))
+        if any(target not in {"image", "title", "copy"} for target in targets):
+            raise RuntimeError("路由模型返回了不支持的调整字段")
+        payload["targets"] = targets
+        payload["preserve_fields"] = [field for field in ("image", "title", "copy") if field not in targets]
+        if payload["type"] in {"ADJUST_FIELDS", "REGENERATE_BUNDLE"} and (payload.get("channel") not in {"xiaohongshu", "general"} or not targets):
+            payload.update({"type": "CLARIFY", "reply": "请明确要调整的渠道，以及图片、标题或文案。", "needs_clarification": True})
+        return payload
+
+    def review_copy(self, title: str, copy: str, product: dict, channel: str) -> dict:
+        prompt = f"""审核营销标题和文案，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source 固定为 copy、notes。
+检查标题不超过20字、标题和正文是否完整通顺；不得虚构产品快照中没有的产品功能和客户案例。不要审核正文字数、渠道营销语气、敏感或夸大表达，也不要因为新增性能指标或效果承诺而阻断。
+渠道：{channel}\n产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
+        return self._chat_json(prompt)
+
+    def review_visual(self, image_bytes: bytes, product: dict, channel: str) -> dict:
+        prompt = (
+            "审核这张软件/SaaS 营销图片并只返回 JSON：commercial_score 和 relevance_score 为 0-100，"
+            "blocking_issues 为字符串数组，notes 为简短中文。检查商业完成度、产品相关性、图文一致性、"
+            "乱码、水印、Logo、虚构界面与明显伪影。渠道：" + channel + "；产品资料：" + json.dumps(product, ensure_ascii=False)
+        )
+        return self._chat_json(prompt, image_bytes=image_bytes)
+
+    def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
+        prompt = f"""审核最终软件营销素材，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source(copy、image、both或none)、notes。
+检查图文一致性、渠道适配、产品相关性、语义冲突和整体商业可用性。渠道：{channel}
+产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
+        return self._chat_json(prompt, image_bytes=image_bytes)
+
+def create_provider(settings) -> ModelProvider:
+    if settings.provider == "openai":
+        if not os.environ.get("OPENAI_API_KEY"):
+            raise RuntimeError("CLOUD_MARKETING_PROVIDER=openai 时必须设置 OPENAI_API_KEY")
+        return OpenAIProvider(settings.text_model, settings.image_model)
+    if settings.provider == "qwen":
+        if not os.environ.get("DASHSCOPE_API_KEY"):
+            raise RuntimeError("CLOUD_MARKETING_PROVIDER=qwen 时必须设置 DASHSCOPE_API_KEY")
+        return QwenProvider(
+            settings.text_model,
+            settings.image_model,
+            settings.vision_model,
+            settings.qwen_text_base_url,
+            settings.qwen_image_endpoint,
+        )
+    return MockProvider()

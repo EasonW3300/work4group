@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>社交平台发布 · 云产品营销内容工作台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="publish">
+  <button class="icon-button mobile-nav-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-mobile-nav-toggle data-od-id="publish-mobile-navigation"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+  <div class="mobile-nav-backdrop" data-mobile-nav-backdrop></div>
+  <div class="app-shell">
+    <div data-sidebar-host></div>
+    <main class="page-main" data-od-id="publish-page">
+      <div class="page-content">
+        <header class="page-header" data-od-id="publish-header">
+          <div class="page-heading">
+            <p class="eyebrow">社交发布</p>
+            <h1 data-od-id="publish-title">选择发布平台</h1>
+            <p class="lead">当前待发布：<strong data-publish-product>尚无可发布的营销内容</strong></p>
+          </div>
+          <a class="btn btn-secondary" href="content-library.html" data-od-id="publish-open-library">返回营销内容</a>
+        </header>
+
+        <section class="card empty-state" data-empty-state hidden data-od-id="publish-empty-state">
+          <h2>尚无可发布的营销内容</h2>
+          <p>你仍可体验平台模拟登录，但所有发布操作会保持禁用。</p>
+          <a class="btn btn-secondary" href="home.html" data-od-id="publish-empty-products">返回产品中心生成内容</a>
+        </section>
+
+        <section aria-labelledby="platform-heading" data-od-id="platform-selection">
+          <h2 id="platform-heading">社交平台</h2>
+          <p class="text-muted">未登录的平台不可选择或发布；登录后可多选并一键提交。</p>
+          <div class="platform-grid" data-platform-grid data-od-id="platform-grid"></div>
+        </section>
+
+        <div class="publish-footer" data-od-id="publish-footer">
+          <button class="btn btn-primary" type="button" data-action="publish-selected" data-od-id="publish-selected" disabled>一键发布</button>
+        </div>
+        <p class="demo-note" data-od-id="publish-demo-notice">登录与发布均为本地模拟，不会连接账号、上传内容或向外部平台发出请求。</p>
+      </div>
+    </main>
+  </div>
+  <div class="modal-root" data-modal-root></div>
+  <div class="toast-region" aria-live="polite" aria-atomic="false" data-toast-region></div>
+  <script src="product-data.js"></script>
+  <script src="state.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
