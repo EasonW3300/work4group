@@ -316,6 +316,40 @@ p {
   gap: var(--space-3);
 }
 
+.review-option {
+  min-height: 44px;
+  padding: 9px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.review-option input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.review-option:has(input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent), white 92%);
+}
+
+.review-option-help {
+  margin: calc(var(--space-4) * -1) 0 var(--space-5);
+  color: var(--meta);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
 .card-actions {
   margin-top: auto;
   justify-content: space-between;

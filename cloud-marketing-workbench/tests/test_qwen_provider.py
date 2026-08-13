@@ -32,7 +32,8 @@ def test_qwen_provider_uses_compatible_text_and_native_image_contracts():
             body = json.loads(request.content)
             assert body["model"] == "qwen-flash"
             assert body["enable_thinking"] is False
-            return httpx.Response(200, json={"choices": [{"message": {"content": '{"title":"低成本生成","copy":"可信文案"}'}}]})
+            content = '{"title_candidates":["低成本生成","可信产品介绍","高效工作方式"],"title":"低成本生成","copy":"可信文案"}'
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
         if request.url.path.endswith("/generation"):
             body = json.loads(request.content)
             assert body["model"] == "qwen-image-3.0"

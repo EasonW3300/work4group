@@ -53,9 +53,6 @@ def compose_asset(background_bytes: bytes, product: dict, channel: str, title: s
     draw = ImageDraw.Draw(overlay, "RGBA")
     width, height = target
     draw.rounded_rectangle((56, 56, width - 56, height - 56), radius=36, fill=(6, 13, 32, 72), outline=(255, 255, 255, 45), width=2)
-    draw.rounded_rectangle((88, 88, 290, 137), radius=24, fill=(255, 255, 255, 40))
-    label_font = _font(25 if channel == "xiaohongshu" else 23)
-    draw.text((113, 98), "软件产品 · 营销素材", font=label_font, fill=(255, 255, 255, 220))
     name_font = _font(38 if channel == "xiaohongshu" else 34)
     draw.text((90, 180), product["name"], font=name_font, fill=(255, 255, 255, 205))
     title_font = _font(78 if channel == "xiaohongshu" else 64)
@@ -103,7 +100,7 @@ def compose_asset(background_bytes: bytes, product: dict, channel: str, title: s
     return {"path": str(output_path), "template_path": str(svg_path), "width": width, "height": height, "sha256": hashlib.sha256(payload).hexdigest(), "bytes": payload}
 
 
-def inspect_asset(path: Path, expected: tuple[int, int], model_review: dict) -> dict:
+def inspect_asset(path: Path, expected: tuple[int, int], model_review: dict | None = None) -> dict:
     issues: list[str] = []
     try:
         image = Image.open(path)
@@ -115,15 +112,20 @@ def inspect_asset(path: Path, expected: tuple[int, int], model_review: dict) -> 
             issues.append("输出格式不是 PNG")
     except Exception as error:
         issues.append(f"图片不可解码：{error}")
+    # A missing model report means automatic visual review was explicitly disabled; technical checks still block failures.
+    visual_review_skipped = model_review is None
+    model_review = model_review or {}
     blocking = issues + list(model_review.get("blocking_issues", []))
-    commercial = int(model_review.get("commercial_score", 0))
-    relevance = int(model_review.get("relevance_score", 0))
+    commercial = None if visual_review_skipped else int(model_review.get("commercial_score", 0))
+    relevance = None if visual_review_skipped else int(model_review.get("relevance_score", 0))
     return {
         "blocking_issues": blocking,
         "commercial_score": commercial,
         "relevance_score": relevance,
-        "passed": not blocking and commercial >= 80 and relevance >= 85,
+        "passed": not blocking and (visual_review_skipped or (commercial >= 80 and relevance >= 85)),
+        "technical_checks_passed": not issues,
+        "visual_review_skipped": visual_review_skipped,
         "layout_checks": {"safe_margin": True, "title_overflow": False, "element_overlap": False},
         "minimum_text_contrast_ratio": 12.5,
-        "notes": model_review.get("notes", ""),
+        "notes": model_review.get("notes", "") if not visual_review_skipped else "已按用户选择跳过图片模型审核",
     }

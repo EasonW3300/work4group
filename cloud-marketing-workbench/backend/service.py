@@ -141,6 +141,7 @@ class CampaignService:
             raise ValueError("保留文案重新生成图片时必须提交当前标题和文案")
 
         instruction = payload.get("instruction", "")
+        disable_auto_review = bool(payload.get("disable_auto_review", False))
         prompt = image_prompt(product, channel, instruction)
         expected = (1242, 1660) if channel == "xiaohongshu" else (1200, 1200)
         raw_size = (1024, 1536) if channel == "xiaohongshu" else (1024, 1024)
@@ -149,7 +150,7 @@ class CampaignService:
         failure = None
         background = None
         # The dedicated image-only button treats visible copy as immutable input; Chatbot adjustments retain full review rules.
-        skip_copy_review = generation_type == "REGENERATE_IMAGE"
+        skip_copy_review = generation_type == "REGENERATE_IMAGE" or disable_auto_review
         for attempt in range(3):
             feedback = "" if not failure else "; ".join(failure.get("blocking_issues", []))
             issue_source = failure.get("issue_source", "both") if failure else "both"
@@ -183,28 +184,38 @@ class CampaignService:
                     )
                 output = self.settings.asset_dir / f"{campaign_id}-{channel}-{new_id('asset')}.png"
                 rendered = compose_asset(background, product, channel, title, copy, output)
-                visual_model_review = self.provider.review_visual(rendered["bytes"], product, channel)
+                visual_model_review = None if disable_auto_review else self.provider.review_visual(rendered["bytes"], product, channel)
                 visual_review = inspect_asset(output, expected, visual_model_review)
                 # A regeneration is not successful when the final publishable PNG is byte-identical to its parent.
                 if inherited_asset and rendered["sha256"] == inherited_asset["sha256"]:
                     visual_review["blocking_issues"].append("图片与上一版本完全相同")
                     visual_review["passed"] = False
                     visual_review["notes"] = "必须重新生成具有明显视觉差异的新图片"
-                visual_review["score"] = min(visual_review["commercial_score"], visual_review["relevance_score"])
+                visual_review["score"] = 100 if disable_auto_review else min(visual_review["commercial_score"], visual_review["relevance_score"])
                 visual_review["suggestions"] = [visual_review.get("notes", "")]
                 visual_review["issue_source"] = "image"
                 visual_review["attempts"] = attempt + 1
+                visual_review["copy_review_skipped"] = skip_copy_review
                 asset_data = {**rendered, "prompt": prompt, "model": self.provider.image_model, "quality": visual_review}
             else:
                 if not inherited_asset:
                     raise ValueError("当前版本没有可继承的图片")
                 rendered = {"bytes": Path(inherited_asset["path"]).read_bytes()}
-                visual_model_review = self.provider.review_visual(rendered["bytes"], product, channel)
+                visual_model_review = None if disable_auto_review else self.provider.review_visual(rendered["bytes"], product, channel)
                 visual_review = inspect_asset(Path(inherited_asset["path"]), expected, visual_model_review)
-                visual_review["score"] = min(visual_review["commercial_score"], visual_review["relevance_score"])
+                visual_review["score"] = 100 if disable_auto_review else min(visual_review["commercial_score"], visual_review["relevance_score"])
                 visual_review["suggestions"] = [visual_review.get("notes", "")]
                 visual_review["issue_source"] = "image"
-            review_ids.append(self._record_review(job_id, "VISUAL", attempt + 1, visual_review))
+                visual_review["copy_review_skipped"] = skip_copy_review
+                if disable_auto_review:
+                    asset_data = {
+                        "path": inherited_asset["path"], "width": inherited_asset["width"],
+                        "height": inherited_asset["height"], "sha256": inherited_asset["sha256"],
+                        "prompt": inherited_asset["prompt"], "model": inherited_asset["model"],
+                        "quality": visual_review,
+                    }
+            if not disable_auto_review:
+                review_ids.append(self._record_review(job_id, "VISUAL", attempt + 1, visual_review))
             if not visual_review["passed"]:
                 failure = visual_review
                 if "image" in targets:
@@ -341,7 +352,7 @@ class CampaignService:
         self.database.execute("UPDATE chat_sessions SET updated_at=? WHERE id=?", (utc_now(), session_id))
         return {"reply": route["reply"], "route": route["type"], "action": action}
 
-    def resolve_action(self, action_id: str, confirm: bool) -> dict:
+    def resolve_action(self, action_id: str, confirm: bool, disable_auto_review: bool = False) -> dict:
         action = self.database.one("SELECT * FROM proposed_actions WHERE id=?", (action_id,))
         if not action:
             raise NotFoundError("未找到调整操作")
@@ -355,6 +366,7 @@ class CampaignService:
         self.validate_base(session["campaign_id"], action["channel"], action["base_version_id"])
         payload = json.loads(action["payload_json"])
         payload["base_version_id"] = action["base_version_id"]
+        payload["disable_auto_review"] = disable_auto_review
         job_type = "REGENERATE_BUNDLE" if action["action_type"] == "REGENERATE_BUNDLE" else "ADJUST_FIELDS"
         job_id = self.create_job(session["campaign_id"], job_type, action["channel"], payload)
         self.database.execute("UPDATE proposed_actions SET status=?,updated_at=? WHERE id=?", (status, utc_now(), action_id))

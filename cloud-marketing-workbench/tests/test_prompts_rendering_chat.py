@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from backend.products import find_product
-from backend.prompts import copy_prompt, image_prompt
+from backend.prompts import COPY_PROMPT_VERSIONS, copy_prompt, image_prompt
+from backend.providers import _normalize_generated_copy
+from backend.rendering import compose_asset
 from backend.service import ConflictError
 
 
@@ -24,18 +27,18 @@ def test_image_prompt_has_commercial_contract_and_only_snapshot_facts():
     assert "1024×1536" in prompt
     assert "增加留白" in prompt
     general_copy_prompt = copy_prompt(product, "general", "可信克制")
-    assert "正文建议长度：约 800 字" in general_copy_prompt
-    assert "性能指标与效果性营销表达" in general_copy_prompt
-    assert "正文建议长度：约 300 字" in copy_prompt(product, "xiaohongshu")
+    assert "微信公众号风格" in general_copy_prompt
+    assert "不得超过 2000 个汉字" in general_copy_prompt
+    assert "不得超过 500 个汉字" in copy_prompt(product, "xiaohongshu")
 
 
 def test_copy_prompt_loads_markdown_template_and_preserves_all_runtime_inputs():
     product = find_product("baizhi-02")
     instruction = "通用文案突出团队协作，并减少技术术语"
     prompt = copy_prompt(product, "general", instruction)
-    assert "# 企业软件营销标题与文案生成模板" in prompt
-    assert "Prompt template version: enterprise-copy-v1" in prompt
-    assert "通用社交平台" in prompt and "约 800 字" in prompt
+    assert "# 微信公众号产品介绍与推广文案生成模板" in prompt
+    assert f"Prompt template version: {COPY_PROMPT_VERSIONS['general']}" in prompt
+    assert "微信公众号风格" in prompt and "不得超过 2000 个汉字" in prompt
     assert product["name"] in prompt
     assert product["positioning"] in prompt
     assert product["function_text"] in prompt
@@ -43,6 +46,49 @@ def test_copy_prompt_loads_markdown_template_and_preserves_all_runtime_inputs():
     assert all(value in prompt for value in product["target_users"])
     assert instruction in prompt
     assert "{{" not in prompt
+
+
+def test_copy_prompt_selects_channel_template_and_marks_missing_snapshot_fields():
+    product = find_product("baizhi-01")
+    xiaohongshu = copy_prompt(product, "xiaohongshu", "语气更轻松")
+    general = copy_prompt(product, "general", "语气更克制")
+
+    assert "# 小红书软件产品营销文案生成模板" in xiaohongshu
+    assert "# 微信公众号产品介绍与推广文案生成模板" not in xiaohongshu
+    assert f"Prompt template version: {COPY_PROMPT_VERSIONS['xiaohongshu']}" in xiaohongshu
+    assert "语气更轻松" in xiaohongshu
+    assert "未提供" in xiaohongshu
+    assert "不得猜测、联网补充或虚构" in xiaohongshu
+
+    assert "# 微信公众号产品介绍与推广文案生成模板" in general
+    assert "# 小红书软件产品营销文案生成模板" not in general
+    assert "语气更克制" in general
+    assert "未提供" in general
+
+
+def test_generated_copy_contract_keeps_best_title_only():
+    result = _normalize_generated_copy({
+        "title_candidates": ["标题一", "标题二", "标题三"],
+        "title": "标题二",
+        "copy": "完整正文",
+    }, "test-model")
+
+    assert result == {"title": "标题二", "copy": "完整正文", "model": "test-model"}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"title_candidates": ["标题一", "标题二"], "title": "标题一", "copy": "正文"},
+        {"title_candidates": ["标题一", "标题二", "标题三"], "title": "候选外标题", "copy": "正文"},
+        {"title_candidates": ["这是一个超过二十个汉字限制且不应该被静默截断的标题", "标题二", "标题三"], "title": "标题二", "copy": "正文"},
+        {"title_candidates": ["标题一", "标题二", "标题三"], "title": "标题一", "copy": ""},
+        {"title_candidates": "标题一", "title": "标题一", "copy": "正文"},
+    ],
+)
+def test_generated_copy_contract_rejects_invalid_model_output(payload):
+    with pytest.raises(RuntimeError, match="模型文案输出不符合契约"):
+        _normalize_generated_copy(payload, "test-model")
 
 
 def test_image_prompt_preserves_chat_instruction_and_general_channel_contract():
@@ -88,6 +134,12 @@ def test_rendered_assets_have_required_dimensions_and_quality(generated_campaign
         assert asset["quality"]["layout_checks"]["title_overflow"] is False
         assert asset["quality"]["minimum_text_contrast_ratio"] >= 4.5
         assert Path(asset["path"]).with_suffix(".svg").exists()
+
+
+def test_rendering_never_adds_software_marketing_material_label():
+    source = inspect.getsource(compose_asset)
+    assert "软件产品 · 营销素材" not in source
+    assert "软件产品.营销素材" not in source
 
 
 def test_visual_review_retries_twice_before_success(app_services):
@@ -224,3 +276,15 @@ def test_chat_confirmation_cancel_duplicate_and_stale_conflict(generated_campaig
     with pytest.raises(ConflictError):
         service.resolve_action(stale["id"], True)
     assert database.one("SELECT status FROM proposed_actions WHERE id=?", (stale["id"],))["status"] == "PENDING"
+
+
+def test_chat_confirmation_captures_disable_auto_review_at_confirmation(generated_campaign):
+    _settings, database, _provider, service, campaign = generated_campaign
+    session = service.create_chat_session(campaign["id"])
+    proposal = service.add_chat_message(session["id"], "小红书图片换成新的主轮廓")["action"]
+
+    confirmed = service.resolve_action(proposal["id"], True, disable_auto_review=True)
+
+    job = service.serialize_job(confirmed["job_id"])
+    assert job["input"]["disable_auto_review"] is True
+    assert database.one("SELECT status FROM proposed_actions WHERE id=?", (proposal["id"],))["status"] == "CONFIRMED"

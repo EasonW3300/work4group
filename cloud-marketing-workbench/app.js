@@ -80,7 +80,7 @@
   }
 
   // Generation can take over a minute, so a persistent status layer prevents repeated submissions and premature navigation.
-  function showGenerationLoading(message) {
+  function showGenerationLoading(message, autoReviewDisabled = false) {
     const existing = document.querySelector('[data-generation-loading]');
     if (existing) existing.remove();
     const backdrop = element('div', 'generation-loading-backdrop');
@@ -94,6 +94,7 @@
     const title = element('h2', '', '正在生成营销素材');
     const copy = element('p', '', message);
     panel.append(spinner, title, copy);
+    if (autoReviewDisabled) panel.append(element('p', 'generation-review-note', '已跳过文案与图片自动审核，仍保留技术检查和图文综合审核。'));
     backdrop.append(panel);
     document.body.append(backdrop);
     return () => backdrop.remove();
@@ -106,6 +107,10 @@
     if (includesImage && includesCopy) return `${imageLabel}和文案正在生成，请喝杯咖啡耐心等待....`;
     if (includesImage) return `${imageLabel}正在生成，请喝杯咖啡耐心等待....`;
     return '文案正在生成，请喝杯咖啡耐心等待....';
+  }
+
+  function autoReviewDisabled() {
+    return Boolean(document.querySelector('[data-disable-auto-review]')?.checked);
   }
 
   function getFocusable(container) {
@@ -351,9 +356,13 @@
           generate.disabled = true;
           preview.disabled = true;
           generate.textContent = '生成中…';
-          const hideLoading = showGenerationLoading(generationMessage());
+          const disableAutoReview = autoReviewDisabled();
+          const hideLoading = showGenerationLoading(generationMessage(), disableAutoReview);
           try {
-            const result = await api(`/api/products/${encodeURIComponent(product.id)}/campaigns`, { method: 'POST' });
+            const result = await api(`/api/products/${encodeURIComponent(product.id)}/campaigns`, {
+              method: 'POST',
+              body: JSON.stringify({ disable_auto_review: disableAutoReview })
+            });
             if (result.job_id) await pollJob(result.job_id);
             hideLoading();
             showToast(`产品［${product.name}］的营销内容已生成`);
@@ -469,11 +478,12 @@
       });
       panel.querySelector('[data-action="regenerate-images"]').addEventListener('click', async () => {
         setBusy(true, '正在重新生成图片…');
-        const hideLoading = showGenerationLoading(generationMessage(['image'], channel));
+        const disableAutoReview = autoReviewDisabled();
+        const hideLoading = showGenerationLoading(generationMessage(['image'], channel), disableAutoReview);
         try {
           const result = await api(`/api/campaigns/${campaign.id}/channels/${channel}/regenerate-images`, {
             method: 'POST',
-            body: JSON.stringify({ base_version_id: panel.dataset.versionId, title: titleInput.value, copy: copyInput.value })
+            body: JSON.stringify({ base_version_id: panel.dataset.versionId, title: titleInput.value, copy: copyInput.value, disable_auto_review: disableAutoReview })
           });
           await pollJob(result.job_id);
           campaign = await api(`/api/campaigns/${campaign.id}`);
@@ -492,11 +502,12 @@
           showToast('当前未保存编辑不会作为重新生成的文案输入');
         }
         setBusy(true, '正在重新生成图文…');
-        const hideLoading = showGenerationLoading(generationMessage(['image', 'title', 'copy'], channel));
+        const disableAutoReview = autoReviewDisabled();
+        const hideLoading = showGenerationLoading(generationMessage(['image', 'title', 'copy'], channel), disableAutoReview);
         try {
           const result = await api(`/api/campaigns/${campaign.id}/channels/${channel}/regenerate`, {
             method: 'POST',
-            body: JSON.stringify({ base_version_id: panel.dataset.versionId })
+            body: JSON.stringify({ base_version_id: panel.dataset.versionId, disable_auto_review: disableAutoReview })
           });
           await pollJob(result.job_id);
           campaign = await api(`/api/campaigns/${campaign.id}`);
@@ -550,10 +561,14 @@
         confirm.disabled = cancel.disabled = true;
         let hideLoading = null;
         try {
-          const result = await api(`/api/chat/actions/${action.id}/confirm`, { method: 'POST' });
+          const disableAutoReview = autoReviewDisabled();
+          const result = await api(`/api/chat/actions/${action.id}/confirm`, {
+            method: 'POST',
+            body: JSON.stringify({ disable_auto_review: disableAutoReview })
+          });
           appendMessage('assistant', '已开始执行调整，完成后页面将自动刷新。');
           if (result.job_id) {
-            hideLoading = showGenerationLoading(generationMessage(action.payload.targets || [], action.channel));
+            hideLoading = showGenerationLoading(generationMessage(action.payload.targets || [], action.channel), disableAutoReview);
             await pollJob(result.job_id);
           }
           hideLoading?.();

@@ -42,3 +42,30 @@ def test_worker_marks_provider_failure_retryable(app_services):
     job = service.serialize_job(job_id)
     assert job["status"] == "FAILED_RETRYABLE"
     assert "provider unavailable" in job["error"]
+
+
+def test_initial_generation_can_skip_copy_and_visual_reviews(app_services):
+    _settings, database, provider, service = app_services
+    campaign, _ = service.ensure_campaign("baizhi-01")
+    provider.review_copy = lambda *_args: (_ for _ in ()).throw(AssertionError("COPY must be skipped"))
+    provider.review_visual = lambda *_args: (_ for _ in ()).throw(AssertionError("VISUAL must be skipped"))
+    bundle_calls = {"count": 0}
+
+    def bundle(*_args):
+        bundle_calls["count"] += 1
+        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none"}
+
+    provider.review_bundle = bundle
+    job_id = service.create_job(campaign["id"], "INITIAL", None, {"disable_auto_review": True})
+    JobWorker(database, service).process(job_id)
+
+    assert service.serialize_job(job_id)["status"] == "SUCCEEDED"
+    assert bundle_calls["count"] == 2
+    reports = database.all("SELECT stage FROM review_reports WHERE job_id=? ORDER BY created_at", (job_id,))
+    assert [row["stage"] for row in reports] == ["BUNDLE", "BUNDLE"]
+    view = service.campaign_view(campaign["id"])
+    for channel in ("xiaohongshu", "general"):
+        quality = view["channels"][channel]["draft"]["asset"]["quality"]
+        assert quality["copy_review_skipped"] is True
+        assert quality["visual_review_skipped"] is True
+        assert quality["technical_checks_passed"] is True

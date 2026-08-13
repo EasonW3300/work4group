@@ -51,7 +51,10 @@ class JobWorker:
                 for channel in ("xiaohongshu", "general"):
                     # Every product-card click regenerates both bundles and links each new draft to its latest version.
                     latest = self.service._latest_version(job["campaign_id"], channel)
-                    channel_payload = {"base_version_id": latest["id"] if latest else None}
+                    channel_payload = {
+                        "base_version_id": latest["id"] if latest else None,
+                        "disable_auto_review": bool(payload.get("disable_auto_review", False)),
+                    }
                     results[channel] = self.service.generate_channel(job["campaign_id"], channel, "REGENERATE_BUNDLE", channel_payload, job_id)
                 result = {"campaign_id": job["campaign_id"], "channels": results}
             else:

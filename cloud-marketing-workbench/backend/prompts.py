@@ -6,9 +6,15 @@ from pathlib import Path
 # Prompt construction still injects the existing product snapshot and Chatbot instruction fields.
 
 PROMPT_VERSION = "digital-silhouette-universe-v1"
-COPY_PROMPT_VERSION = "enterprise-copy-v1"
+COPY_PROMPT_VERSIONS = {
+    "xiaohongshu": "xiaohongshu-product-copy-v2",
+    "general": "wechat-product-article-v2",
+}
 POSTER_PROMPT_PATH = Path(__file__).resolve().parents[2] / "poster-prompt.md"
-COPY_PROMPT_PATH = Path(__file__).resolve().parents[2] / "copy-prompt.md"
+COPY_PROMPT_PATHS = {
+    "xiaohongshu": Path(__file__).resolve().parents[2] / "copy-prompt-xiaohongshu.md",
+    "general": Path(__file__).resolve().parents[2] / "copy-prompt-general.md",
+}
 
 
 def _product_type(product: dict) -> str:
@@ -29,10 +35,14 @@ def _poster_template() -> str:
     return POSTER_PROMPT_PATH.read_text(encoding="utf-8").strip()
 
 
-def _copy_template() -> str:
-    if not COPY_PROMPT_PATH.is_file():
-        raise RuntimeError(f"未找到文案 Prompt 模板：{COPY_PROMPT_PATH}")
-    return COPY_PROMPT_PATH.read_text(encoding="utf-8").strip()
+def _copy_template(channel: str) -> str:
+    """Load the independently editable template for the requested marketing channel."""
+    path = COPY_PROMPT_PATHS.get(channel)
+    if path is None:
+        raise ValueError(f"不支持的文案渠道：{channel}")
+    if not path.is_file():
+        raise RuntimeError(f"未找到文案 Prompt 模板：{path}")
+    return path.read_text(encoding="utf-8").strip()
 
 
 def image_prompt(product: dict, channel: str, feedback: str = "") -> str:
@@ -65,21 +75,33 @@ def image_prompt(product: dict, channel: str, feedback: str = "") -> str:
 
 
 def copy_prompt(product: dict, channel: str, instruction: str = "") -> str:
-    template = _copy_template()
+    template = _copy_template(channel)
+    missing = "未提供"
     replacements = {
-        "{{CHANNEL_NAME}}": "小红书" if channel == "xiaohongshu" else "通用社交平台",
-        "{{COPY_TARGET_LENGTH}}": "300" if channel == "xiaohongshu" else "800",
         "{{PRODUCT_NAME}}": product["name"],
         "{{PRODUCT_TYPE}}": _product_type(product),
         "{{PRODUCT_POSITIONING}}": product["positioning"],
         "{{PRODUCT_CAPABILITIES}}": "；".join(product["capabilities"]),
         "{{PRODUCT_TARGET_USERS}}": "；".join(product["target_users"]),
         "{{PRODUCT_DESCRIPTION}}": product["function_text"],
+        "{{PRODUCT_ADVANTAGES}}": missing,
+        "{{USER_PAIN_POINTS}}": missing,
+        "{{USAGE_SCENARIOS}}": missing,
+        "{{INDUSTRIES}}": missing,
+        "{{DIFFERENTIATORS}}": missing,
+        "{{TRIAL_METHOD}}": missing,
+        "{{CALL_TO_ACTION}}": missing,
+        "{{BRAND_TONE}}": "自然、真实、实用" if channel == "xiaohongshu" else "专业、克制、可信赖",
+        "{{VALUE_PROPOSITION}}": product.get("summary", missing),
+        "{{CUSTOMER_VALUE}}": missing,
         "{{USER_INSTRUCTION}}": instruction.strip() or "突出核心价值并保持克制、可信的商业语气。",
     }
-    # Validate every contract field so an accidental Markdown edit cannot silently drop runtime context.
+    # Each channel intentionally uses a different subset of snapshot fields; replace only markers present
+    # in that template, then reject any unresolved marker left by an accidental Markdown edit.
     for marker, value in replacements.items():
-        if marker not in template:
-            raise RuntimeError(f"文案 Prompt 模板缺少占位字段：{marker}")
-        template = template.replace(marker, value)
-    return f"Prompt template version: {COPY_PROMPT_VERSION}\n\n{template}"
+        if marker in template:
+            template = template.replace(marker, value)
+    unresolved = [part.split("}}", 1)[0] + "}}" for part in template.split("{{")[1:] if "}}" in part]
+    if unresolved:
+        raise RuntimeError(f"文案 Prompt 模板存在未定义占位字段：{', '.join(unresolved)}")
+    return f"Prompt template version: {COPY_PROMPT_VERSIONS[channel]}\n\n{template}"

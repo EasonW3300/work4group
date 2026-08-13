@@ -123,3 +123,25 @@ def test_manual_save_uses_rules_without_model_review(generated_campaign):
     assert saved["title"] == "规则校验标题"
     with pytest.raises(ValueError, match="标题"):
         service.save_channel(campaign["id"], "general", saved["id"], "超过二十个字的标题超过二十个字的标题超过二十个字", "正文")
+
+
+def test_disabled_auto_review_still_runs_bundle_and_preserves_image_only_copy(generated_campaign):
+    _settings, database, provider, service, campaign = generated_campaign
+    draft = service.campaign_view(campaign["id"])["channels"]["xiaohongshu"]["draft"]
+    provider.review_copy = lambda *_args: (_ for _ in ()).throw(AssertionError("COPY must be skipped"))
+    provider.review_visual = lambda *_args: (_ for _ in ()).throw(AssertionError("VISUAL must be skipped"))
+    calls = {"bundle": 0}
+
+    def bundle(*_args):
+        calls["bundle"] += 1
+        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none"}
+
+    provider.review_bundle = bundle
+    result = service.generate_channel(
+        campaign["id"], "xiaohongshu", "REGENERATE_IMAGE",
+        {"base_version_id": draft["id"], "title": draft["title"], "copy": draft["copy"], "disable_auto_review": True},
+        "job-no-auto-review",
+    )
+    assert result["title"] == draft["title"] and result["copy"] == draft["copy"]
+    assert calls["bundle"] == 1
+    assert [row["stage"] for row in database.all("SELECT stage FROM review_reports WHERE job_id=?", ("job-no-auto-review",))] == ["BUNDLE"]

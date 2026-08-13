@@ -32,6 +32,30 @@ def _parse_json_text(value: str) -> dict[str, Any]:
     return payload
 
 
+def _normalize_generated_copy(payload: dict[str, Any], model: str) -> dict[str, str]:
+    """Validate untrusted model output and retain only the title/copy fields persisted by the app."""
+    candidates = payload.get("title_candidates")
+    title = payload.get("title")
+    copy = payload.get("copy")
+    valid_candidates = (
+        isinstance(candidates, list)
+        and len(candidates) == 3
+        and all(isinstance(item, str) and item.strip() and len(item.strip()) <= 20 for item in candidates)
+    )
+    normalized_candidates = [item.strip() for item in candidates] if valid_candidates else []
+    valid = (
+        valid_candidates
+        and len(set(normalized_candidates)) == 3
+        and isinstance(title, str)
+        and title.strip() in normalized_candidates
+        and isinstance(copy, str)
+        and bool(copy.strip())
+    )
+    if not valid:
+        raise RuntimeError("模型文案输出不符合契约：需要3个不同的20字内候选标题、候选中的最佳标题及非空正文")
+    return {"title": title.strip(), "copy": copy.strip(), "model": model}
+
+
 class ModelProvider(ABC):
     text_model = "mock-text"
     image_model = "mock-image"
@@ -68,6 +92,7 @@ class MockProvider(ModelProvider):
 
     def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
         title = f"{product['name']}，让工作更安心"[:20]
+        candidates = [title, f"认识{product['name']}"[:20], f"{product['name']}适合谁"[:20]]
         facts = "、".join(product["capabilities"][:3])
         if channel == "xiaohongshu":
             copy = (
@@ -84,7 +109,9 @@ class MockProvider(ModelProvider):
                 f"本内容为第{revision}版营销草稿，旨在以克制、可信的方式呈现产品定位和适用范围。"
                 "正式对外发布前，仍需由产品、品牌与合规人员核对功能边界、渠道格式和视觉素材，确保所有表述与官方资料一致。"
             )
-        return {"title": title, "copy": copy, "model": self.text_model}
+        return _normalize_generated_copy(
+            {"title_candidates": candidates, "title": title, "copy": copy}, self.text_model
+        )
 
     def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
         width, height = size
@@ -165,10 +192,7 @@ class OpenAIProvider(MockProvider):
 
     def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
         response = self.client.responses.create(model=self.text_model, input=prompt)
-        payload = json.loads(response.output_text)
-        payload["title"] = "".join(payload.get("title", ""))[:20]
-        payload["model"] = self.text_model
-        return payload
+        return _normalize_generated_copy(_parse_json_text(response.output_text), self.text_model)
 
     def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
         response = self.client.images.generate(model=self.image_model, prompt=prompt, size="1024x1536" if channel == "xiaohongshu" else "1024x1024")
@@ -290,11 +314,7 @@ class QwenProvider(OpenAIProvider):
         return _parse_json_text(message)
 
     def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
-        payload = self._chat_json(prompt)
-        payload["title"] = str(payload.get("title", ""))[:20]
-        payload["copy"] = str(payload.get("copy", ""))
-        payload["model"] = self.text_model
-        return payload
+        return _normalize_generated_copy(self._chat_json(prompt), self.text_model)
 
     def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
         width, height = size

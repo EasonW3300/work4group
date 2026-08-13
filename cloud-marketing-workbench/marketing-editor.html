@@ -20,11 +20,17 @@
             <p class="lead" data-save-status>尚未保存编辑</p>
           </div>
           <div class="toolbar" data-od-id="editor-navigation-actions">
+            <label class="review-option" title="跳过文案和图片自动审核，仍保留图文综合审核及文件有效性检查">
+              <input type="checkbox" data-disable-auto-review data-od-id="editor-disable-auto-review">
+              <span>禁止自动审核</span>
+            </label>
             <button class="btn btn-secondary" type="button" data-ai-assistant data-od-id="editor-ai-assistant">AI 调整助手</button>
             <a class="btn btn-secondary" href="products.html" data-back-products data-od-id="editor-back-products">返回产品列表</a>
             <a class="btn btn-secondary" href="content-library.html" data-od-id="editor-open-library">查看内容列表</a>
           </div>
         </header>
+
+        <p class="review-option-help">跳过文案和图片自动审核，仍保留图文综合审核及文件有效性检查。</p>
 
         <section class="editor-grid" data-editor-content data-od-id="dual-channel-editor">
           <article class="card editor-panel" data-channel="xiaohongshu" data-od-id="channel-xiaohongshu">

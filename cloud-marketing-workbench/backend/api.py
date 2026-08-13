@@ -45,6 +45,15 @@ class VersionRequest(BaseModel):
     title: str = Field(default="", max_length=20)
     marketing_copy: str = Field(default="", alias="copy")
     instruction: str = ""
+    disable_auto_review: bool = False
+
+
+class GenerationOptions(BaseModel):
+    disable_auto_review: bool = False
+
+
+class ConfirmActionRequest(BaseModel):
+    disable_auto_review: bool = False
 
 
 class SaveRequest(BaseModel):
@@ -75,11 +84,14 @@ def health():
 
 
 @app.post("/api/products/{product_id}/campaigns")
-def create_campaign(product_id: str):
+def create_campaign(product_id: str, request: Optional[GenerationOptions] = None):
     def operation():
         campaign, created = service.ensure_campaign(product_id)
         # The card button is an explicit generation command, including when prior drafts already exist.
-        job_id = service.create_job(campaign["id"], "INITIAL", None, {})
+        job_id = service.create_job(
+            campaign["id"], "INITIAL", None,
+            {"disable_auto_review": request.disable_auto_review if request else False},
+        )
         worker.submit(job_id)
         return {"campaign_id": campaign["id"], "job_id": job_id, "created": created}
     return api_call(operation)
@@ -143,8 +155,8 @@ def chat_message(session_id: str, request: ChatRequest):
 
 
 @app.post("/api/chat/actions/{action_id}/confirm")
-def confirm_action(action_id: str):
-    result = api_call(lambda: service.resolve_action(action_id, True))
+def confirm_action(action_id: str, request: Optional[ConfirmActionRequest] = None):
+    result = api_call(lambda: service.resolve_action(action_id, True, request.disable_auto_review if request else False))
     if result["job_id"]:
         worker.submit(result["job_id"])
     return result

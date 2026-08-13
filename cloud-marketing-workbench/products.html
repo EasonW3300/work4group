@@ -20,10 +20,16 @@
             <p class="lead">查看产品定位、核心能力与适用场景，再为对应产品生成两套可编辑营销内容。</p>
           </div>
           <div class="toolbar" data-od-id="products-actions">
+            <label class="review-option" title="跳过文案和图片自动审核，仍保留图文综合审核及文件有效性检查">
+              <input type="checkbox" data-disable-auto-review data-od-id="products-disable-auto-review">
+              <span>禁止自动审核</span>
+            </label>
             <a class="btn btn-secondary" href="content-library.html" data-od-id="products-view-generated">查看已生成的营销内容</a>
             <a class="btn btn-secondary" href="home.html" data-od-id="products-back-home">返回首页</a>
           </div>
         </header>
+
+        <p class="review-option-help">跳过文案和图片自动审核，仍保留图文综合审核及文件有效性检查。</p>
 
         <section class="product-grid" aria-label="产品列表" data-products-grid data-od-id="products-grid"></section>
 
