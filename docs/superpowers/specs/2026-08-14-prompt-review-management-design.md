@@ -1,7 +1,7 @@
 # Prompt 与 Review 规则管理设计
 
 - 日期：2026-08-14
-- 状态：已确认，待实施
+- 状态：已实施，待合并
 - 对应 Issue：https://github.com/EasonW3300/work4group/issues/1
 - 实施分支：`codex/prompt-review-management`
 
@@ -156,7 +156,7 @@ Mock Provider 也返回相同结构，确保常规测试能够完整覆盖审计
 
 - 文案生成和 COPY Review 回退到 `CLOUD_MARKETING_TEXT_MODEL`；
 - 图片生成继续使用 `CLOUD_MARKETING_IMAGE_MODEL`；
-- VISUAL 和 BUNDLE Review 回退到 `CLOUD_MARKETING_VISION_MODEL`；
+- 千问的 VISUAL 和 BUNDLE Review 回退到 `CLOUD_MARKETING_VISION_MODEL`；OpenAI 为保持原有调用兼容性回退到 `CLOUD_MARKETING_TEXT_MODEL`；
 - Mock Provider 使用固定 Mock 模型名。
 
 `.env.example` 和 README 需要说明新增环境变量、默认回退和有效范围。

@@ -293,8 +293,9 @@ text_model = os.environ.get("CLOUD_MARKETING_TEXT_MODEL", "gpt-5.6-terra")
 vision_model = os.environ.get("CLOUD_MARKETING_VISION_MODEL", "qwen3-vl-flash")
 copy_model = os.environ.get("CLOUD_MARKETING_COPY_MODEL", text_model)
 copy_review_model = os.environ.get("CLOUD_MARKETING_COPY_REVIEW_MODEL", text_model)
-visual_review_model = os.environ.get("CLOUD_MARKETING_VISUAL_REVIEW_MODEL", vision_model)
-bundle_review_model = os.environ.get("CLOUD_MARKETING_BUNDLE_REVIEW_MODEL", vision_model)
+review_model_fallback = text_model if provider == "openai" else vision_model
+visual_review_model = os.environ.get("CLOUD_MARKETING_VISUAL_REVIEW_MODEL", review_model_fallback)
+bundle_review_model = os.environ.get("CLOUD_MARKETING_BUNDLE_REVIEW_MODEL", review_model_fallback)
 ```
 
 - [ ] **Step 4: Update fixtures and `.env.example`**
