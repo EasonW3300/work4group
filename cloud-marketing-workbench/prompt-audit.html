@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prompt 调用审计</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, sans-serif; background: #08111f; color: #e6edf7; }
+    body { max-width: 1100px; margin: 0 auto; padding: 40px 24px 80px; }
+    h1 { margin-bottom: 8px; }
+    .muted { color: #9fb0c8; }
+    .summary, article { background: #101c2e; border: 1px solid #263750; border-radius: 14px; padding: 18px; margin: 16px 0; }
+    .meta { display: flex; flex-wrap: wrap; gap: 8px 18px; color: #b9c7db; }
+    .status { font-weight: 700; color: #6ee7b7; }
+    .FAILED { color: #fca5a5; }
+    details { border-top: 1px solid #263750; margin-top: 12px; padding-top: 12px; }
+    summary { cursor: pointer; font-weight: 600; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #07101d; padding: 14px; border-radius: 8px; color: #d6e1f0; }
+    .error { color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Prompt 调用审计</h1>
+    <p class="muted">按任务查看模板版本、渲染内容、模型响应和审核结果。</p>
+  </header>
+  <main id="audit-root" aria-live="polite"></main>
+  <script src="/prompt-audit.js" defer></script>
+</body>
+</html>

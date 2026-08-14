@@ -138,6 +138,11 @@ def get_job(job_id: str):
     return api_call(lambda: service.serialize_job(job_id))
 
 
+@app.get("/api/internal/jobs/{job_id}/audit")
+def job_audit(job_id: str):
+    return api_call(lambda: service.audit_view(job_id))
+
+
 @app.post("/api/campaigns/{campaign_id}/chat/sessions")
 def create_chat(campaign_id: str):
     session = api_call(lambda: service.create_chat_session(campaign_id))

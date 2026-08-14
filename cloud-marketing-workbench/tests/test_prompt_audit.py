@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -8,6 +9,9 @@ import pytest
 from backend.audit import PromptAuditRepository
 from backend.prompt_registry import RenderedPrompt
 from backend.provider_calls import ProviderCall, ProviderCallError
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_prompt_execution_lifecycle(app_services):
@@ -79,3 +83,9 @@ def test_later_unscoped_success_does_not_link_an_earlier_failed_call(app_service
     service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
 
     assert database.one("SELECT version_id FROM prompt_executions WHERE id=?", (failed_id,))["version_id"] is None
+
+
+def test_audit_page_uses_safe_dom_rendering():
+    source = (PROJECT_ROOT / "prompt-audit.js").read_text(encoding="utf-8")
+    assert ".innerHTML" not in source
+    assert "textContent" in source

@@ -64,3 +64,40 @@ class PromptAuditRepository:
             "UPDATE prompt_executions SET review_report_id=? WHERE id=?",
             (review_report_id, execution_id),
         )
+
+    def executions_for_job(self, job_id: str) -> list[dict]:
+        rows = self.database.all(
+            """SELECT pe.*,
+                      rr.status AS review_status, rr.score AS review_score,
+                      rr.issue_source AS review_issue_source,
+                      rr.blocking_json AS review_blocking_json,
+                      rr.suggestions_json AS review_suggestions_json
+               FROM prompt_executions pe
+               LEFT JOIN review_reports rr ON rr.id=pe.review_report_id
+               WHERE pe.job_id=?
+               ORDER BY pe.started_at, pe.attempt, pe.id""",
+            (job_id,),
+        )
+        result = []
+        for row in rows:
+            item = dict(row)
+            parsed = item.pop("parsed_response_json")
+            item["parsed_response"] = json.loads(parsed) if parsed else None
+            blocking = item.pop("review_blocking_json")
+            suggestions = item.pop("review_suggestions_json")
+            if item["review_report_id"]:
+                item["review"] = {
+                    "id": item["review_report_id"],
+                    "status": item.pop("review_status"),
+                    "score": item.pop("review_score"),
+                    "issue_source": item.pop("review_issue_source"),
+                    "blocking_issues": json.loads(blocking or "[]"),
+                    "suggestions": json.loads(suggestions or "[]"),
+                }
+            else:
+                item["review"] = None
+                item.pop("review_status")
+                item.pop("review_score")
+                item.pop("review_issue_source")
+            result.append(item)
+        return result

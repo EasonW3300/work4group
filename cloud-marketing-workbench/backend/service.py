@@ -80,6 +80,9 @@ class CampaignService:
         job["result"] = json.loads(job.pop("result_json")) if job.get("result_json") else None
         return job
 
+    def audit_view(self, job_id: str) -> dict:
+        return {"job": self.serialize_job(job_id), "executions": self.audit.executions_for_job(job_id)}
+
     def campaign_view(self, campaign_id: str) -> dict:
         campaign = self.database.one("SELECT * FROM campaigns WHERE id=?", (campaign_id,))
         if not campaign:
