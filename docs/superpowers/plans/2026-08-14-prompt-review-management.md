@@ -65,6 +65,9 @@ cloud-marketing-workbench/
 - Create: `cloud-marketing-workbench/prompts/copy-xiaohongshu.md`
 - Create: `cloud-marketing-workbench/prompts/copy-general.md`
 - Create: `cloud-marketing-workbench/prompts/image-poster.md`
+- Create: `cloud-marketing-workbench/prompts/review-copy.md`
+- Create: `cloud-marketing-workbench/prompts/review-visual.md`
+- Create: `cloud-marketing-workbench/prompts/review-bundle.md`
 - Modify: `cloud-marketing-workbench/backend/prompts.py`
 - Delete: `copy-prompt-xiaohongshu.md`
 - Delete: `copy-prompt-general.md`
@@ -186,7 +189,7 @@ Use these stable names and stages:
 }
 ```
 
-When migrating the existing copy templates, preserve every existing placeholder and continue injecting `未提供` for fields absent from the reviewed product snapshot. Replace the poster template's six labeled `xxx` markers with the declared `{{...}}` variables and append `{{CHANNEL_REQUIREMENT}}` and `{{USER_FEEDBACK}}` sections.
+When migrating the existing copy templates, preserve every existing placeholder and continue injecting `未提供` for fields absent from the reviewed product snapshot. Replace the poster template's six labeled `xxx` markers with the declared `{{...}}` variables and append `{{CHANNEL_REQUIREMENT}}` and `{{USER_FEEDBACK}}` sections. Copy the three existing Review contracts verbatim from `providers.py` into their declared Markdown files so the six-template Registry is valid before Task 1 completes; Task 3 then removes the inline copies and routes Provider calls through these files.
 
 - [ ] **Step 5: Reimplement compatibility prompt functions using the registry**
 
@@ -317,9 +320,9 @@ git commit -m "feat: configure review policy and models"
 
 **Files:**
 - Create: `cloud-marketing-workbench/backend/provider_calls.py`
-- Create: `cloud-marketing-workbench/prompts/review-copy.md`
-- Create: `cloud-marketing-workbench/prompts/review-visual.md`
-- Create: `cloud-marketing-workbench/prompts/review-bundle.md`
+- Modify: `cloud-marketing-workbench/prompts/review-copy.md`
+- Modify: `cloud-marketing-workbench/prompts/review-visual.md`
+- Modify: `cloud-marketing-workbench/prompts/review-bundle.md`
 - Modify: `cloud-marketing-workbench/backend/prompts.py`
 - Modify: `cloud-marketing-workbench/backend/providers.py`
 - Create: `cloud-marketing-workbench/tests/test_provider_calls.py`
