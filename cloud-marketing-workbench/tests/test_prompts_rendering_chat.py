@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -9,6 +11,7 @@ from PIL import Image
 from backend.products import find_product
 from backend.prompts import COPY_PROMPT_VERSIONS, copy_prompt, image_prompt
 from backend.providers import _normalize_generated_copy
+from backend.provider_calls import ProviderCall
 from backend.rendering import compose_asset
 from backend.service import ConflictError
 
@@ -159,6 +162,41 @@ def test_visual_review_retries_twice_before_success(app_services):
     result = service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
     assert calls["count"] == 3
     assert result["asset"]["quality"]["attempts"] == 3
+
+
+def test_copy_threshold_is_configurable(app_services):
+    settings, _database, provider, service = app_services
+    object.__setattr__(settings, "copy_review_threshold", 95)
+    provider.review_copy_call = Mock(return_value=ProviderCall(
+        {"score": 94, "blocking_issues": [], "suggestions": [], "issue_source": "copy"},
+        '{"score":94}',
+        "mock-text",
+        parsed={"score": 94, "blocking_issues": [], "suggestions": [], "issue_source": "copy"},
+    ))
+    campaign, _ = service.ensure_campaign("baizhi-01")
+
+    with pytest.raises(RuntimeError, match="审核未通过"):
+        service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
+
+
+def test_max_review_attempts_controls_provider_calls(app_services):
+    settings, _database, provider, service = app_services
+    object.__setattr__(settings, "max_review_attempts", 2)
+    report = {
+        "commercial_score": 10,
+        "relevance_score": 10,
+        "blocking_issues": ["bad"],
+        "notes": "bad",
+    }
+    provider.review_visual_call = Mock(return_value=ProviderCall(
+        report, json.dumps(report), "mock-vision", parsed=report
+    ))
+    campaign, _ = service.ensure_campaign("baizhi-01")
+
+    with pytest.raises(RuntimeError, match="审核未通过"):
+        service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
+
+    assert provider.review_visual_call.call_count == 2
 
 
 @pytest.mark.parametrize(

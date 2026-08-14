@@ -121,14 +121,23 @@ class CampaignService:
             raise ConflictError("内容版本已变化，请刷新后重试")
         return latest
 
-    def _record_review(self, job_id: str | None, stage: str, attempt: int, report: dict, model: str | None = None) -> str:
+    def _record_review(
+        self,
+        job_id: str | None,
+        stage: str,
+        attempt: int,
+        report: dict,
+        model: str | None = None,
+        passed: bool | None = None,
+    ) -> str:
         report_id = new_id("rev")
         score = int(report.get("score", report.get("commercial_score", 0)))
         blocking = list(report.get("blocking_issues", []))
         self.database.execute(
             "INSERT INTO review_reports(id,job_id,stage,attempt,status,score,issue_source,blocking_json,suggestions_json,provider,model,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                report_id, job_id, stage, attempt, "PASSED" if not blocking and score >= 80 else "FAILED",
+                report_id, job_id, stage, attempt,
+                "PASSED" if (not blocking and score >= 80 if passed is None else passed) else "FAILED",
                 score, report.get("issue_source", stage), json.dumps(blocking, ensure_ascii=False),
                 json.dumps(report.get("suggestions", []), ensure_ascii=False), self.settings.provider,
                 model or self.provider.text_model, utc_now(),
@@ -172,7 +181,7 @@ class CampaignService:
         execution_ids: list[str] = []
         # The dedicated image-only button treats visible copy as immutable input; Chatbot adjustments retain full review rules.
         skip_copy_review = generation_type == "REGENERATE_IMAGE" or disable_auto_review
-        for attempt in range(3):
+        for attempt in range(self.settings.max_review_attempts):
             feedback = "" if not failure else "; ".join(failure.get("blocking_issues", []))
             issue_source = failure.get("issue_source", "both") if failure else "both"
             retry_text = attempt == 0 or issue_source in ("copy", "both")
@@ -207,13 +216,18 @@ class CampaignService:
                     callback=lambda: self.provider.review_copy_call(title, copy, product, channel),
                 )
                 execution_ids.append(execution_id)
+                copy_passed = (
+                    not copy_review.get("blocking_issues")
+                    and int(copy_review.get("score", 0)) >= self.settings.copy_review_threshold
+                )
                 review_id = self._record_review(
                     job_id, "COPY", attempt + 1, copy_review,
                     getattr(self.provider, "copy_review_model", self.provider.text_model),
+                    copy_passed,
                 )
                 review_ids.append(review_id)
                 self.audit.link_review(execution_id, review_id)
-                if copy_review.get("blocking_issues") or int(copy_review.get("score", 0)) < 80:
+                if not copy_passed:
                     failure = copy_review
                     if "title" in targets or "copy" in targets:
                         continue
@@ -302,9 +316,16 @@ class CampaignService:
                         "quality": visual_review,
                     }
             if not disable_auto_review:
+                visual_review["passed"] = (
+                    not visual_review["blocking_issues"]
+                    and visual_review["commercial_score"] >= self.settings.visual_commercial_threshold
+                    and visual_review["relevance_score"] >= self.settings.visual_relevance_threshold
+                )
+            if not disable_auto_review:
                 review_id = self._record_review(
                     job_id, "VISUAL", attempt + 1, visual_review,
                     getattr(self.provider, "visual_review_model", self.provider.text_model),
+                    visual_review["passed"],
                 )
                 review_ids.append(review_id)
                 self.audit.link_review(visual_execution_id, review_id)
@@ -325,13 +346,18 @@ class CampaignService:
                 callback=lambda: self.provider.review_bundle_call(rendered["bytes"], title, copy, product, channel),
             )
             execution_ids.append(execution_id)
+            bundle_passed = (
+                not bundle_review.get("blocking_issues")
+                and int(bundle_review.get("score", 0)) >= self.settings.bundle_review_threshold
+            )
             review_id = self._record_review(
                 job_id, "BUNDLE", attempt + 1, bundle_review,
                 getattr(self.provider, "bundle_review_model", self.provider.text_model),
+                bundle_passed,
             )
             review_ids.append(review_id)
             self.audit.link_review(execution_id, review_id)
-            if not bundle_review.get("blocking_issues") and int(bundle_review.get("score", 0)) >= 80:
+            if bundle_passed:
                 version = self._insert_version(campaign_id, channel, title, copy, parent, generation_type, asset_data)
                 if review_ids:
                     placeholders = ",".join("?" for _ in review_ids)
