@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .audit import PromptAuditRepository
 from .database import Database, new_id, utc_now
 from .products import find_product
-from .prompts import copy_prompt, image_prompt
+from .prompts import copy_prompt_rendered, image_prompt, image_prompt_rendered, review_prompt
 from .rendering import compose_asset, inspect_asset
 
 # CampaignService owns version transitions so API handlers and the worker cannot bypass save semantics.
@@ -25,6 +26,25 @@ class CampaignService:
         self.database = database
         self.provider = provider
         self.settings = settings
+        self.audit = PromptAuditRepository(database)
+
+    def _audited_call(self, *, job_id: str | None, campaign_id: str, stage: str, attempt: int, prompt, model: str, callback):
+        execution_id = self.audit.start(
+            job_id=job_id,
+            campaign_id=campaign_id,
+            stage=stage,
+            attempt=attempt,
+            prompt=prompt,
+            provider=self.settings.provider,
+            model=model,
+        )
+        try:
+            call = callback()
+        except Exception as error:
+            self.audit.fail(execution_id, error)
+            raise
+        self.audit.succeed(execution_id, call)
+        return call.value, execution_id
 
     def ensure_campaign(self, product_id: str) -> tuple[dict, bool]:
         product = find_product(product_id)
@@ -101,7 +121,7 @@ class CampaignService:
             raise ConflictError("内容版本已变化，请刷新后重试")
         return latest
 
-    def _record_review(self, job_id: str | None, stage: str, attempt: int, report: dict) -> str:
+    def _record_review(self, job_id: str | None, stage: str, attempt: int, report: dict, model: str | None = None) -> str:
         report_id = new_id("rev")
         score = int(report.get("score", report.get("commercial_score", 0)))
         blocking = list(report.get("blocking_issues", []))
@@ -111,7 +131,7 @@ class CampaignService:
                 report_id, job_id, stage, attempt, "PASSED" if not blocking and score >= 80 else "FAILED",
                 score, report.get("issue_source", stage), json.dumps(blocking, ensure_ascii=False),
                 json.dumps(report.get("suggestions", []), ensure_ascii=False), self.settings.provider,
-                self.provider.text_model, utc_now(),
+                model or self.provider.text_model, utc_now(),
             ),
         )
         return report_id
@@ -149,6 +169,7 @@ class CampaignService:
         review_ids: list[str] = []
         failure = None
         background = None
+        execution_ids: list[str] = []
         # The dedicated image-only button treats visible copy as immutable input; Chatbot adjustments retain full review rules.
         skip_copy_review = generation_type == "REGENERATE_IMAGE" or disable_auto_review
         for attempt in range(3):
@@ -157,14 +178,41 @@ class CampaignService:
             retry_text = attempt == 0 or issue_source in ("copy", "both")
             retry_image = attempt == 0 or issue_source in ("image", "both")
             if ("title" in targets or "copy" in targets) and retry_text:
-                generated = self.provider.generate_copy(copy_prompt(product, channel, f"{instruction} {feedback}"), product, channel, revision + attempt)
+                rendered_copy_prompt = copy_prompt_rendered(product, channel, f"{instruction} {feedback}")
+                generated, execution_id = self._audited_call(
+                    job_id=job_id,
+                    campaign_id=campaign_id,
+                    stage="COPY_GENERATION",
+                    attempt=attempt + 1,
+                    prompt=rendered_copy_prompt,
+                    model=getattr(self.provider, "copy_model", self.provider.text_model),
+                    callback=lambda: self.provider.generate_copy_call(
+                        rendered_copy_prompt.text, product, channel, revision + attempt
+                    ),
+                )
+                execution_ids.append(execution_id)
                 if "title" in targets:
                     title = generated["title"]
                 if "copy" in targets:
                     copy = generated["copy"]
             if not skip_copy_review:
-                copy_review = self.provider.review_copy(title, copy, product, channel)
-                review_ids.append(self._record_review(job_id, "COPY", attempt + 1, copy_review))
+                rendered_review_prompt = review_prompt("COPY", product, channel, title, copy)
+                copy_review, execution_id = self._audited_call(
+                    job_id=job_id,
+                    campaign_id=campaign_id,
+                    stage="COPY_REVIEW",
+                    attempt=attempt + 1,
+                    prompt=rendered_review_prompt,
+                    model=getattr(self.provider, "copy_review_model", self.provider.text_model),
+                    callback=lambda: self.provider.review_copy_call(title, copy, product, channel),
+                )
+                execution_ids.append(execution_id)
+                review_id = self._record_review(
+                    job_id, "COPY", attempt + 1, copy_review,
+                    getattr(self.provider, "copy_review_model", self.provider.text_model),
+                )
+                review_ids.append(review_id)
+                self.audit.link_review(execution_id, review_id)
                 if copy_review.get("blocking_issues") or int(copy_review.get("score", 0)) < 80:
                     failure = copy_review
                     if "title" in targets or "copy" in targets:
@@ -178,13 +226,38 @@ class CampaignService:
                         "至少改变主轮廓载体、核心构图、叙事空间或主色关系之一，不得只做轻微位移或亮度变化。"
                         if parent_view else f"当前生成轮次：{revision + attempt}。"
                     )
-                    background = self.provider.generate_background(
-                        image_prompt(product, channel, " ".join(part for part in (instruction, feedback, variation) if part)),
-                        product, channel, raw_size, revision + attempt,
+                    rendered_image_prompt = image_prompt_rendered(
+                        product, channel, " ".join(part for part in (instruction, feedback, variation) if part)
                     )
+                    background, execution_id = self._audited_call(
+                        job_id=job_id,
+                        campaign_id=campaign_id,
+                        stage="IMAGE_GENERATION",
+                        attempt=attempt + 1,
+                        prompt=rendered_image_prompt,
+                        model=self.provider.image_model,
+                        callback=lambda: self.provider.generate_background_call(
+                            rendered_image_prompt.text, product, channel, raw_size, revision + attempt
+                        ),
+                    )
+                    execution_ids.append(execution_id)
                 output = self.settings.asset_dir / f"{campaign_id}-{channel}-{new_id('asset')}.png"
                 rendered = compose_asset(background, product, channel, title, copy, output)
-                visual_model_review = None if disable_auto_review else self.provider.review_visual(rendered["bytes"], product, channel)
+                if disable_auto_review:
+                    visual_model_review = None
+                    visual_execution_id = None
+                else:
+                    rendered_review_prompt = review_prompt("VISUAL", product, channel)
+                    visual_model_review, visual_execution_id = self._audited_call(
+                        job_id=job_id,
+                        campaign_id=campaign_id,
+                        stage="VISUAL_REVIEW",
+                        attempt=attempt + 1,
+                        prompt=rendered_review_prompt,
+                        model=getattr(self.provider, "visual_review_model", self.provider.text_model),
+                        callback=lambda: self.provider.review_visual_call(rendered["bytes"], product, channel),
+                    )
+                    execution_ids.append(visual_execution_id)
                 visual_review = inspect_asset(output, expected, visual_model_review)
                 # A regeneration is not successful when the final publishable PNG is byte-identical to its parent.
                 if inherited_asset and rendered["sha256"] == inherited_asset["sha256"]:
@@ -201,7 +274,21 @@ class CampaignService:
                 if not inherited_asset:
                     raise ValueError("当前版本没有可继承的图片")
                 rendered = {"bytes": Path(inherited_asset["path"]).read_bytes()}
-                visual_model_review = None if disable_auto_review else self.provider.review_visual(rendered["bytes"], product, channel)
+                if disable_auto_review:
+                    visual_model_review = None
+                    visual_execution_id = None
+                else:
+                    rendered_review_prompt = review_prompt("VISUAL", product, channel)
+                    visual_model_review, visual_execution_id = self._audited_call(
+                        job_id=job_id,
+                        campaign_id=campaign_id,
+                        stage="VISUAL_REVIEW",
+                        attempt=attempt + 1,
+                        prompt=rendered_review_prompt,
+                        model=getattr(self.provider, "visual_review_model", self.provider.text_model),
+                        callback=lambda: self.provider.review_visual_call(rendered["bytes"], product, channel),
+                    )
+                    execution_ids.append(visual_execution_id)
                 visual_review = inspect_asset(Path(inherited_asset["path"]), expected, visual_model_review)
                 visual_review["score"] = 100 if disable_auto_review else min(visual_review["commercial_score"], visual_review["relevance_score"])
                 visual_review["suggestions"] = [visual_review.get("notes", "")]
@@ -215,20 +302,41 @@ class CampaignService:
                         "quality": visual_review,
                     }
             if not disable_auto_review:
-                review_ids.append(self._record_review(job_id, "VISUAL", attempt + 1, visual_review))
+                review_id = self._record_review(
+                    job_id, "VISUAL", attempt + 1, visual_review,
+                    getattr(self.provider, "visual_review_model", self.provider.text_model),
+                )
+                review_ids.append(review_id)
+                self.audit.link_review(visual_execution_id, review_id)
             if not visual_review["passed"]:
                 failure = visual_review
                 if "image" in targets:
                     continue
                 break
 
-            bundle_review = self.provider.review_bundle(rendered["bytes"], title, copy, product, channel)
-            review_ids.append(self._record_review(job_id, "BUNDLE", attempt + 1, bundle_review))
+            rendered_review_prompt = review_prompt("BUNDLE", product, channel, title, copy)
+            bundle_review, execution_id = self._audited_call(
+                job_id=job_id,
+                campaign_id=campaign_id,
+                stage="BUNDLE_REVIEW",
+                attempt=attempt + 1,
+                prompt=rendered_review_prompt,
+                model=getattr(self.provider, "bundle_review_model", self.provider.text_model),
+                callback=lambda: self.provider.review_bundle_call(rendered["bytes"], title, copy, product, channel),
+            )
+            execution_ids.append(execution_id)
+            review_id = self._record_review(
+                job_id, "BUNDLE", attempt + 1, bundle_review,
+                getattr(self.provider, "bundle_review_model", self.provider.text_model),
+            )
+            review_ids.append(review_id)
+            self.audit.link_review(execution_id, review_id)
             if not bundle_review.get("blocking_issues") and int(bundle_review.get("score", 0)) >= 80:
                 version = self._insert_version(campaign_id, channel, title, copy, parent, generation_type, asset_data)
                 if review_ids:
                     placeholders = ",".join("?" for _ in review_ids)
                     self.database.execute(f"UPDATE review_reports SET version_id=? WHERE id IN ({placeholders})", (version["id"], *review_ids))
+                self.audit.link_version(job_id, version["id"], execution_ids)
                 return version
             failure = bundle_review
             source = bundle_review.get("issue_source", "both")

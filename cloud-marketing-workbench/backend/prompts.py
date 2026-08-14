@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .prompt_registry import PromptRegistry
+from .prompt_registry import PromptRegistry, RenderedPrompt
 
 
 PROMPT_REGISTRY = PromptRegistry.from_directory(Path(__file__).resolve().parents[1] / "prompts")
@@ -49,15 +49,19 @@ def _copy_values(product: dict, channel: str, instruction: str) -> dict[str, str
     }
 
 
-def copy_prompt(product: dict, channel: str, instruction: str = "") -> str:
+def copy_prompt_rendered(product: dict, channel: str, instruction: str = "") -> RenderedPrompt:
     if channel not in ("xiaohongshu", "general"):
         raise ValueError(f"不支持的文案渠道：{channel}")
     name = "copy.xiaohongshu" if channel == "xiaohongshu" else "copy.general"
     rendered = PROMPT_REGISTRY.render(name, _copy_values(product, channel, instruction))
-    return f"Prompt template version: {rendered.version}\n\n{rendered.text}"
+    return RenderedPrompt(rendered.name, rendered.stage, rendered.version, f"Prompt template version: {rendered.version}\n\n{rendered.text}")
 
 
-def image_prompt(product: dict, channel: str, feedback: str = "") -> str:
+def copy_prompt(product: dict, channel: str, instruction: str = "") -> str:
+    return copy_prompt_rendered(product, channel, instruction).text
+
+
+def image_prompt_rendered(product: dict, channel: str, feedback: str = "") -> RenderedPrompt:
     if channel not in ("xiaohongshu", "general"):
         raise ValueError(f"不支持的图片渠道：{channel}")
     channel_requirement = (
@@ -78,7 +82,16 @@ def image_prompt(product: dict, channel: str, feedback: str = "") -> str:
             "USER_FEEDBACK": feedback.strip() or "无额外调整，严格根据产品资料与上述模板创作。",
         },
     )
-    return f"use_case=ads-marketing\nPrompt template version: {rendered.version}\n\n{rendered.text}"
+    return RenderedPrompt(
+        rendered.name,
+        rendered.stage,
+        rendered.version,
+        f"use_case=ads-marketing\nPrompt template version: {rendered.version}\n\n{rendered.text}",
+    )
+
+
+def image_prompt(product: dict, channel: str, feedback: str = "") -> str:
+    return image_prompt_rendered(product, channel, feedback).text
 
 
 def review_prompt(stage: str, product: dict, channel: str, title: str = "", copy: str = ""):
