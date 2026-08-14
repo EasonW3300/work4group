@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,9 @@ from typing import Any
 
 import httpx
 from PIL import Image, ImageDraw
+
+from .provider_calls import ProviderCall, ProviderCallError
+from .prompts import review_prompt
 
 # httpx calls Qwen's OpenAI-compatible text endpoint and native image endpoint with explicit timeouts.
 # Pillow creates deterministic offline mock images; OpenAI is imported lazily for its optional provider.
@@ -56,6 +60,56 @@ def _normalize_generated_copy(payload: dict[str, Any], model: str) -> dict[str, 
     return {"title": title.strip(), "copy": copy.strip(), "model": model}
 
 
+def _normalize_review(payload: dict[str, Any], stage: str) -> dict[str, Any]:
+    """Validate untrusted review JSON before orchestration can treat it as a pass."""
+    try:
+        if not isinstance(payload, dict):
+            raise ValueError
+        normalized = dict(payload)
+        blocking = payload["blocking_issues"]
+        if not isinstance(blocking, list) or not all(isinstance(item, str) for item in blocking):
+            raise ValueError
+        normalized["blocking_issues"] = blocking
+        if not isinstance(payload["notes"], str):
+            raise ValueError
+
+        if stage == "VISUAL":
+            score_names = ("commercial_score", "relevance_score")
+        else:
+            score_names = ("score",)
+            allowed_sources = {"copy"} if stage == "COPY" else {"copy", "image", "both", "none"}
+            suggestions = payload["suggestions"]
+            if not isinstance(suggestions, list) or not all(isinstance(item, str) for item in suggestions):
+                raise ValueError
+            normalized["suggestions"] = suggestions
+
+        for name in score_names:
+            score = payload[name]
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not float(score).is_integer():
+                raise ValueError
+            score = int(score)
+            if not 0 <= score <= 100:
+                raise ValueError
+            normalized[name] = score
+
+        if stage != "VISUAL":
+            source = payload["issue_source"]
+            if source not in allowed_sources:
+                raise ValueError
+            normalized["issue_source"] = source
+        return normalized
+    except (KeyError, TypeError, ValueError):
+        raise RuntimeError(f"{stage} 审核模型输出不符合契约") from None
+
+
+def _validated_review_call(value: dict[str, Any], raw: str, model: str, stage: str) -> ProviderCall:
+    try:
+        normalized = _normalize_review(value, stage)
+    except Exception as error:
+        raise ProviderCallError(str(error), raw_response=raw, error_type="CONTRACT_ERROR") from error
+    return ProviderCall(normalized, raw, model, parsed=normalized)
+
+
 class ModelProvider(ABC):
     text_model = "mock-text"
     image_model = "mock-image"
@@ -85,6 +139,31 @@ class ModelProvider(ABC):
 
     def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
         return {"score": 91, "blocking_issues": [], "suggestions": [], "issue_source": "none", "notes": "图文一致性与渠道适配审核通过"}
+
+    def generate_copy_call(self, prompt: str, product: dict, channel: str, revision: int) -> ProviderCall:
+        value = self.generate_copy(prompt, product, channel, revision)
+        raw = json.dumps(value, ensure_ascii=False)
+        return ProviderCall(value, raw, self.text_model, parsed=value)
+
+    def generate_background_call(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> ProviderCall:
+        value = self.generate_background(prompt, product, channel, size, revision)
+        parsed = {"sha256": hashlib.sha256(value).hexdigest(), "bytes": len(value), "width": size[0], "height": size[1]}
+        return ProviderCall(value, json.dumps(parsed, ensure_ascii=False), self.image_model, parsed=parsed)
+
+    def review_copy_call(self, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
+        value = self.review_copy(title, copy, product, channel)
+        raw = json.dumps(value, ensure_ascii=False)
+        return _validated_review_call(value, raw, getattr(self, "copy_review_model", self.text_model), "COPY")
+
+    def review_visual_call(self, image_bytes: bytes, product: dict, channel: str) -> ProviderCall:
+        value = self.review_visual(image_bytes, product, channel)
+        raw = json.dumps(value, ensure_ascii=False)
+        return _validated_review_call(value, raw, getattr(self, "visual_review_model", self.text_model), "VISUAL")
+
+    def review_bundle_call(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
+        value = self.review_bundle(image_bytes, title, copy, product, channel)
+        raw = json.dumps(value, ensure_ascii=False)
+        return _validated_review_call(value, raw, getattr(self, "bundle_review_model", self.text_model), "BUNDLE")
 
 
 class MockProvider(ModelProvider):
@@ -183,22 +262,52 @@ class OpenAIProvider(MockProvider):
     text_model: str
     image_model: str
 
-    def __init__(self, text_model: str, image_model: str):
+    def __init__(
+        self,
+        text_model: str,
+        image_model: str,
+        *,
+        copy_model: str | None = None,
+        copy_review_model: str | None = None,
+        visual_review_model: str | None = None,
+        bundle_review_model: str | None = None,
+    ):
         from openai import OpenAI
 
         self.client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
         self.text_model = text_model
         self.image_model = image_model
+        self.copy_model = copy_model or text_model
+        self.copy_review_model = copy_review_model or text_model
+        self.visual_review_model = visual_review_model or text_model
+        self.bundle_review_model = bundle_review_model or text_model
 
     def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
-        response = self.client.responses.create(model=self.text_model, input=prompt)
-        return _normalize_generated_copy(_parse_json_text(response.output_text), self.text_model)
+        return self.generate_copy_call(prompt, product, channel, revision).value
+
+    def generate_copy_call(self, prompt: str, product: dict, channel: str, revision: int) -> ProviderCall:
+        raw = self.client.responses.create(model=self.copy_model, input=prompt).output_text
+        try:
+            value = _normalize_generated_copy(_parse_json_text(raw), self.copy_model)
+        except Exception as error:
+            raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
+        return ProviderCall(value, raw, self.copy_model, parsed=value)
 
     def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
+        return self.generate_background_call(prompt, product, channel, size, revision).value
+
+    def generate_background_call(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> ProviderCall:
         response = self.client.images.generate(model=self.image_model, prompt=prompt, size="1024x1536" if channel == "xiaohongshu" else "1024x1024")
         item = response.data[0]
         if getattr(item, "b64_json", None):
-            return base64.b64decode(item.b64_json)
+            value = base64.b64decode(item.b64_json)
+            metadata = {
+                "sha256": hashlib.sha256(value).hexdigest(),
+                "bytes": len(value),
+                "width": size[0],
+                "height": size[1],
+            }
+            return ProviderCall(value, json.dumps(metadata, ensure_ascii=False), self.image_model, parsed=metadata)
         raise RuntimeError("图像接口未返回可用的 base64 图片")
 
     def route_chat(self, message: str, campaign: dict) -> dict:
@@ -226,36 +335,52 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
         return payload
 
     def review_copy(self, title: str, copy: str, product: dict, channel: str) -> dict:
-        prompt = f"""审核营销标题和文案，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source 固定为 copy、notes。
-检查标题不超过20字、标题和正文是否完整通顺；不得虚构产品快照中没有的产品功能和客户案例。不要审核正文字数、渠道营销语气、敏感或夸大表达，也不要因为新增性能指标或效果承诺而阻断。
-渠道：{channel}\n产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
-        return json.loads(self.client.responses.create(model=self.text_model, input=prompt).output_text)
+        return self.review_copy_call(title, copy, product, channel).value
+
+    def review_copy_call(self, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
+        prompt = review_prompt("COPY", product, channel, title, copy).text
+        raw = self.client.responses.create(model=self.copy_review_model, input=prompt).output_text
+        try:
+            value = _parse_json_text(raw)
+        except Exception as error:
+            raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
+        return _validated_review_call(value, raw, self.copy_review_model, "COPY")
 
     def review_visual(self, image_bytes: bytes, product: dict, channel: str) -> dict:
+        return self.review_visual_call(image_bytes, product, channel).value
+
+    def review_visual_call(self, image_bytes: bytes, product: dict, channel: str) -> ProviderCall:
         encoded = base64.b64encode(image_bytes).decode("ascii")
-        prompt = (
-            "审核这张软件/SaaS 营销图片并只返回 JSON：commercial_score 和 relevance_score 为 0-100，"
-            "blocking_issues 为字符串数组，notes 为简短中文。检查商业完成度、产品相关性、图文一致性、"
-            "乱码、水印、Logo、虚构界面与明显伪影。产品资料：" + json.dumps(product, ensure_ascii=False)
-        )
+        prompt = review_prompt("VISUAL", product, channel).text
         response = self.client.responses.create(
-            model=self.text_model,
+            model=self.visual_review_model,
             input=[{"role": "user", "content": [
                 {"type": "input_text", "text": prompt},
                 {"type": "input_image", "image_url": f"data:image/png;base64,{encoded}"},
             ]}],
         )
-        return json.loads(response.output_text)
+        raw = response.output_text
+        try:
+            value = _parse_json_text(raw)
+        except Exception as error:
+            raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
+        return _validated_review_call(value, raw, self.visual_review_model, "VISUAL")
 
     def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
+        return self.review_bundle_call(image_bytes, title, copy, product, channel).value
+
+    def review_bundle_call(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
         encoded = base64.b64encode(image_bytes).decode("ascii")
-        prompt = f"""审核最终软件营销素材，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source(copy、image、both或none)、notes。
-检查图文一致性、渠道适配、产品相关性、语义冲突和整体商业可用性。渠道：{channel}
-产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
-        response = self.client.responses.create(model=self.text_model, input=[{"role": "user", "content": [
+        prompt = review_prompt("BUNDLE", product, channel, title, copy).text
+        response = self.client.responses.create(model=self.bundle_review_model, input=[{"role": "user", "content": [
             {"type": "input_text", "text": prompt}, {"type": "input_image", "image_url": f"data:image/png;base64,{encoded}"},
         ]}])
-        return json.loads(response.output_text)
+        raw = response.output_text
+        try:
+            value = _parse_json_text(raw)
+        except Exception as error:
+            raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
+        return _validated_review_call(value, raw, self.bundle_review_model, "BUNDLE")
 
 
 class QwenProvider(OpenAIProvider):
@@ -270,12 +395,21 @@ class QwenProvider(OpenAIProvider):
         image_endpoint: str,
         api_key: str | None = None,
         http_client: httpx.Client | None = None,
+        *,
+        copy_model: str | None = None,
+        copy_review_model: str | None = None,
+        visual_review_model: str | None = None,
+        bundle_review_model: str | None = None,
     ):
         # Qwen image generation is not OpenAI Images compatible, so both protocols share one HTTP client.
         self.api_key = api_key or os.environ.get("DASHSCOPE_API_KEY", "")
         self.text_model = text_model
         self.image_model = image_model
         self.vision_model = vision_model
+        self.copy_model = copy_model or text_model
+        self.copy_review_model = copy_review_model or text_model
+        self.visual_review_model = visual_review_model or vision_model
+        self.bundle_review_model = bundle_review_model or vision_model
         self.text_endpoint = f"{text_base_url.rstrip('/')}/chat/completions"
         self.image_endpoint = image_endpoint
         self.http = http_client or httpx.Client(timeout=httpx.Timeout(240.0, connect=20.0))
@@ -284,8 +418,8 @@ class QwenProvider(OpenAIProvider):
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
-    def _chat_json(self, prompt: str, *, image_bytes: bytes | None = None) -> dict[str, Any]:
-        model = self.vision_model if image_bytes is not None else self.text_model
+    def _chat_response(self, prompt: str, *, image_bytes: bytes | None = None, model: str | None = None) -> tuple[str, dict[str, Any]]:
+        model = model or (self.vision_model if image_bytes is not None else self.text_model)
         if image_bytes is None:
             content: str | list[dict[str, Any]] = prompt
         else:
@@ -311,10 +445,25 @@ class QwenProvider(OpenAIProvider):
             message = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as error:
             raise RuntimeError("千问文本接口未返回有效消息") from error
-        return _parse_json_text(message)
+        try:
+            parsed = _parse_json_text(message)
+        except Exception as error:
+            raise ProviderCallError(str(error), raw_response=message, error_type="PARSE_ERROR") from error
+        return message, parsed
+
+    def _chat_json(self, prompt: str, *, image_bytes: bytes | None = None, model: str | None = None) -> dict[str, Any]:
+        return self._chat_response(prompt, image_bytes=image_bytes, model=model)[1]
 
     def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
-        return _normalize_generated_copy(self._chat_json(prompt), self.text_model)
+        return self.generate_copy_call(prompt, product, channel, revision).value
+
+    def generate_copy_call(self, prompt: str, product: dict, channel: str, revision: int) -> ProviderCall:
+        raw, parsed = self._chat_response(prompt, model=self.copy_model)
+        try:
+            value = _normalize_generated_copy(parsed, self.copy_model)
+        except Exception as error:
+            raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
+        return ProviderCall(value, raw, self.copy_model, parsed=value)
 
     def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
         width, height = size
@@ -349,6 +498,16 @@ class QwenProvider(OpenAIProvider):
             raise RuntimeError("千问生成图片下载结果为空")
         return image_response.content
 
+    def generate_background_call(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> ProviderCall:
+        value = self.generate_background(prompt, product, channel, size, revision)
+        metadata = {
+            "sha256": hashlib.sha256(value).hexdigest(),
+            "bytes": len(value),
+            "width": size[0],
+            "height": size[1],
+        }
+        return ProviderCall(value, json.dumps(metadata, ensure_ascii=False), self.image_model, parsed=metadata)
+
     def route_chat(self, message: str, campaign: dict) -> dict:
         context = json.dumps(campaign, ensure_ascii=False, default=str)
         prompt = f"""你是营销素材调整路由器。根据用户要求和当前草稿返回一个 JSON 对象，不要输出 Markdown。
@@ -372,30 +531,41 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
         return payload
 
     def review_copy(self, title: str, copy: str, product: dict, channel: str) -> dict:
-        prompt = f"""审核营销标题和文案，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source 固定为 copy、notes。
-检查标题不超过20字、标题和正文是否完整通顺；不得虚构产品快照中没有的产品功能和客户案例。不要审核正文字数、渠道营销语气、敏感或夸大表达，也不要因为新增性能指标或效果承诺而阻断。
-渠道：{channel}\n产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
-        return self._chat_json(prompt)
+        return self.review_copy_call(title, copy, product, channel).value
+
+    def review_copy_call(self, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
+        prompt = review_prompt("COPY", product, channel, title, copy).text
+        raw, value = self._chat_response(prompt, model=self.copy_review_model)
+        return _validated_review_call(value, raw, self.copy_review_model, "COPY")
 
     def review_visual(self, image_bytes: bytes, product: dict, channel: str) -> dict:
-        prompt = (
-            "审核这张软件/SaaS 营销图片并只返回 JSON：commercial_score 和 relevance_score 为 0-100，"
-            "blocking_issues 为字符串数组，notes 为简短中文。检查商业完成度、产品相关性、图文一致性、"
-            "乱码、水印、Logo、虚构界面与明显伪影。渠道：" + channel + "；产品资料：" + json.dumps(product, ensure_ascii=False)
-        )
-        return self._chat_json(prompt, image_bytes=image_bytes)
+        return self.review_visual_call(image_bytes, product, channel).value
+
+    def review_visual_call(self, image_bytes: bytes, product: dict, channel: str) -> ProviderCall:
+        prompt = review_prompt("VISUAL", product, channel).text
+        raw, value = self._chat_response(prompt, image_bytes=image_bytes, model=self.visual_review_model)
+        return _validated_review_call(value, raw, self.visual_review_model, "VISUAL")
 
     def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
-        prompt = f"""审核最终软件营销素材，只返回 JSON：score(0-100)、blocking_issues(数组)、suggestions(数组)、issue_source(copy、image、both或none)、notes。
-检查图文一致性、渠道适配、产品相关性、语义冲突和整体商业可用性。渠道：{channel}
-产品快照：{json.dumps(product, ensure_ascii=False)}\n标题：{title}\n文案：{copy}"""
-        return self._chat_json(prompt, image_bytes=image_bytes)
+        return self.review_bundle_call(image_bytes, title, copy, product, channel).value
+
+    def review_bundle_call(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
+        prompt = review_prompt("BUNDLE", product, channel, title, copy).text
+        raw, value = self._chat_response(prompt, image_bytes=image_bytes, model=self.bundle_review_model)
+        return _validated_review_call(value, raw, self.bundle_review_model, "BUNDLE")
 
 def create_provider(settings) -> ModelProvider:
     if settings.provider == "openai":
         if not os.environ.get("OPENAI_API_KEY"):
             raise RuntimeError("CLOUD_MARKETING_PROVIDER=openai 时必须设置 OPENAI_API_KEY")
-        return OpenAIProvider(settings.text_model, settings.image_model)
+        return OpenAIProvider(
+            settings.text_model,
+            settings.image_model,
+            copy_model=settings.copy_model,
+            copy_review_model=settings.copy_review_model,
+            visual_review_model=settings.visual_review_model,
+            bundle_review_model=settings.bundle_review_model,
+        )
     if settings.provider == "qwen":
         if not os.environ.get("DASHSCOPE_API_KEY"):
             raise RuntimeError("CLOUD_MARKETING_PROVIDER=qwen 时必须设置 DASHSCOPE_API_KEY")
@@ -405,5 +575,9 @@ def create_provider(settings) -> ModelProvider:
             settings.vision_model,
             settings.qwen_text_base_url,
             settings.qwen_image_endpoint,
+            copy_model=settings.copy_model,
+            copy_review_model=settings.copy_review_model,
+            visual_review_model=settings.visual_review_model,
+            bundle_review_model=settings.bundle_review_model,
         )
     return MockProvider()

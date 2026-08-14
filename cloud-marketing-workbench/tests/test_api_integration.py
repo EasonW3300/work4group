@@ -26,7 +26,16 @@ def test_same_origin_api_generate_edit_save_and_static_pages(tmp_path, monkeypat
         assert client.get("/api/health").json()["status"] == "ok"
         created = client.post("/api/products/baichuan-01/campaigns")
         assert created.status_code == 200
-        assert wait_for_job(client, created.json()["job_id"])["status"] == "SUCCEEDED"
+        job_id = created.json()["job_id"]
+        assert wait_for_job(client, job_id)["status"] == "SUCCEEDED"
+        audit = client.get(f"/api/internal/jobs/{job_id}/audit")
+        assert audit.status_code == 200
+        assert audit.json()["job"]["id"] == job_id
+        assert audit.json()["executions"]
+        assert all("rendered_prompt" in item for item in audit.json()["executions"])
+        assert client.get("/api/internal/jobs/job_missing/audit").status_code == 404
+        assert client.get("/prompt-audit.html").status_code == 200
+        assert client.get("/prompt-audit.js").status_code == 200
 
         campaign = client.get("/api/campaigns/by-product/baichuan-01").json()
         channel = campaign["channels"]["xiaohongshu"]["draft"]

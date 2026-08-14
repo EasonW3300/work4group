@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -9,6 +11,7 @@ from PIL import Image
 from backend.products import find_product
 from backend.prompts import COPY_PROMPT_VERSIONS, copy_prompt, image_prompt
 from backend.providers import _normalize_generated_copy
+from backend.provider_calls import ProviderCall
 from backend.rendering import compose_asset
 from backend.service import ConflictError
 
@@ -161,6 +164,73 @@ def test_visual_review_retries_twice_before_success(app_services):
     assert result["asset"]["quality"]["attempts"] == 3
 
 
+def test_copy_threshold_is_configurable(app_services):
+    settings, _database, provider, service = app_services
+    object.__setattr__(settings, "copy_review_threshold", 95)
+    provider.review_copy_call = Mock(return_value=ProviderCall(
+        {"score": 94, "blocking_issues": [], "suggestions": [], "issue_source": "copy"},
+        '{"score":94}',
+        "mock-text",
+        parsed={"score": 94, "blocking_issues": [], "suggestions": [], "issue_source": "copy"},
+    ))
+    campaign, _ = service.ensure_campaign("baizhi-01")
+
+    with pytest.raises(RuntimeError, match="审核未通过"):
+        service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
+
+
+def test_max_review_attempts_controls_provider_calls(app_services):
+    settings, _database, provider, service = app_services
+    object.__setattr__(settings, "max_review_attempts", 2)
+    report = {
+        "commercial_score": 10,
+        "relevance_score": 10,
+        "blocking_issues": ["bad"],
+        "notes": "bad",
+    }
+    provider.review_visual_call = Mock(return_value=ProviderCall(
+        report, json.dumps(report), "mock-vision", parsed=report
+    ))
+    campaign, _ = service.ensure_campaign("baizhi-01")
+
+    with pytest.raises(RuntimeError, match="审核未通过"):
+        service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
+
+    assert provider.review_visual_call.call_count == 2
+
+
+def test_visual_thresholds_are_configurable(app_services):
+    settings, database, provider, service = app_services
+    object.__setattr__(settings, "max_review_attempts", 1)
+    object.__setattr__(settings, "visual_commercial_threshold", 95)
+    report = {"commercial_score": 94, "relevance_score": 100, "blocking_issues": [], "notes": "below policy"}
+    provider.review_visual_call = Mock(return_value=ProviderCall(
+        report, json.dumps(report), "mock-vision", parsed=report
+    ))
+    campaign, _ = service.ensure_campaign("baizhi-01")
+
+    with pytest.raises(RuntimeError, match="审核未通过"):
+        service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
+
+    assert database.one("SELECT status FROM review_reports WHERE stage='VISUAL'")["status"] == "FAILED"
+
+
+def test_bundle_threshold_is_configurable(app_services):
+    settings, database, provider, service = app_services
+    object.__setattr__(settings, "max_review_attempts", 1)
+    object.__setattr__(settings, "bundle_review_threshold", 95)
+    report = {"score": 94, "blocking_issues": [], "suggestions": [], "issue_source": "both"}
+    provider.review_bundle_call = Mock(return_value=ProviderCall(
+        report, json.dumps(report), "mock-text", parsed=report
+    ))
+    campaign, _ = service.ensure_campaign("baizhi-01")
+
+    with pytest.raises(RuntimeError, match="审核未通过"):
+        service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None})
+
+    assert database.one("SELECT status FROM review_reports WHERE stage='BUNDLE'")["status"] == "FAILED"
+
+
 @pytest.mark.parametrize(
     ("message", "expected", "channel", "targets"),
     [
@@ -219,7 +289,10 @@ def test_title_only_adjustment_preserves_copy_and_image(generated_campaign):
 def test_review_failure_does_not_create_draft(app_services):
     _settings, database, provider, service = app_services
     campaign, _ = service.ensure_campaign("baichuan-01")
-    provider.review_bundle = lambda *_args: {"score": 40, "blocking_issues": ["图文不一致"], "suggestions": ["重新生成"], "issue_source": "both"}
+    provider.review_bundle = lambda *_args: {
+        "score": 40, "blocking_issues": ["图文不一致"], "suggestions": ["重新生成"],
+        "issue_source": "both", "notes": "图文不一致",
+    }
     with pytest.raises(RuntimeError, match="审核未通过"):
         service.generate_channel(campaign["id"], "general", "REGENERATE_BUNDLE", {"base_version_id": None}, "job-review")
     assert service._latest_version(campaign["id"], "general") is None
@@ -244,8 +317,11 @@ def test_bundle_review_retry_regenerates_only_reported_source(app_services):
     def bundle(*_args):
         calls["bundle"] += 1
         if calls["bundle"] == 1:
-            return {"score": 50, "blocking_issues": ["文案语气不匹配"], "suggestions": ["调整文案"], "issue_source": "copy"}
-        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none"}
+            return {
+                "score": 50, "blocking_issues": ["文案语气不匹配"], "suggestions": ["调整文案"],
+                "issue_source": "copy", "notes": "需要调整文案",
+            }
+        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none", "notes": "通过"}
 
     provider.generate_copy = generate_copy
     provider.generate_background = generate_image

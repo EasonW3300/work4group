@@ -134,7 +134,7 @@ def test_disabled_auto_review_still_runs_bundle_and_preserves_image_only_copy(ge
 
     def bundle(*_args):
         calls["bundle"] += 1
-        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none"}
+        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none", "notes": "通过"}
 
     provider.review_bundle = bundle
     result = service.generate_channel(

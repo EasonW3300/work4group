@@ -58,9 +58,17 @@ def test_qwen_provider_uses_compatible_text_and_native_image_contracts():
 
     copy = provider.generate_copy("只返回 JSON", product, "xiaohongshu", 1)
     image = provider.generate_background("商业科技主视觉", product, "xiaohongshu", (1024, 1536), 1)
+    copy_call = provider.generate_copy_call("只返回 JSON", product, "xiaohongshu", 1)
+    image_call = provider.generate_background_call("商业科技主视觉", product, "xiaohongshu", (1024, 1536), 1)
 
     assert copy == {"title": "低成本生成", "copy": "可信文案", "model": "qwen-flash"}
     assert image == png
+    assert "title_candidates" in copy_call.raw_response
+    assert copy_call.parsed == copy_call.value
+    assert image_call.value == png
+    assert image_call.parsed["sha256"]
+    assert "assets.test" not in image_call.raw_response
+    assert "base64" not in image_call.raw_response
     assert requests[0].headers["authorization"] == "Bearer test-key"
 
 

@@ -62,12 +62,37 @@ CREATE TABLE IF NOT EXISTS review_reports (
   score INTEGER NOT NULL, issue_source TEXT, blocking_json TEXT NOT NULL,
   suggestions_json TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS prompt_executions (
+  id TEXT PRIMARY KEY,
+  job_id TEXT,
+  campaign_id TEXT,
+  version_id TEXT,
+  asset_id TEXT,
+  review_report_id TEXT,
+  stage TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  template_name TEXT NOT NULL,
+  template_version TEXT NOT NULL,
+  rendered_prompt TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('STARTED','SUCCEEDED','FAILED')),
+  raw_response TEXT,
+  parsed_response_json TEXT,
+  error_type TEXT,
+  error_message TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
 CREATE TABLE IF NOT EXISTS exports (
   id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   manifest_json TEXT NOT NULL, archive_path TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_campaign_product ON campaigns(product_id);
 CREATE INDEX IF NOT EXISTS idx_versions_campaign_channel ON channel_versions(campaign_id, channel, created_at);
+CREATE INDEX IF NOT EXISTS idx_prompt_executions_job ON prompt_executions(job_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_prompt_executions_campaign ON prompt_executions(campaign_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_prompt_executions_version ON prompt_executions(version_id);
 """
 
 

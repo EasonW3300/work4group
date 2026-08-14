@@ -1,0 +1,46 @@
+{
+  "templates": [
+    {
+      "name": "copy.xiaohongshu",
+      "stage": "COPY_GENERATION",
+      "version": "xiaohongshu-product-copy-v2",
+      "file": "copy-xiaohongshu.md",
+      "required_variables": ["PRODUCT_NAME", "PRODUCT_TYPE", "PRODUCT_POSITIONING", "PRODUCT_CAPABILITIES", "PRODUCT_TARGET_USERS", "PRODUCT_DESCRIPTION", "PRODUCT_ADVANTAGES", "USER_PAIN_POINTS", "USAGE_SCENARIOS", "INDUSTRIES", "DIFFERENTIATORS", "TRIAL_METHOD", "CALL_TO_ACTION", "BRAND_TONE", "USER_INSTRUCTION"]
+    },
+    {
+      "name": "copy.general",
+      "stage": "COPY_GENERATION",
+      "version": "wechat-product-article-v2",
+      "file": "copy-general.md",
+      "required_variables": ["PRODUCT_NAME", "PRODUCT_TYPE", "PRODUCT_POSITIONING", "PRODUCT_CAPABILITIES", "PRODUCT_TARGET_USERS", "PRODUCT_DESCRIPTION", "PRODUCT_ADVANTAGES", "USER_PAIN_POINTS", "USAGE_SCENARIOS", "INDUSTRIES", "DIFFERENTIATORS", "TRIAL_METHOD", "CALL_TO_ACTION", "BRAND_TONE", "VALUE_PROPOSITION", "CUSTOMER_VALUE", "USER_INSTRUCTION"]
+    },
+    {
+      "name": "image.poster",
+      "stage": "IMAGE_GENERATION",
+      "version": "digital-silhouette-universe-v1",
+      "file": "image-poster.md",
+      "required_variables": ["PRODUCT_NAME", "PRODUCT_TYPE", "PRODUCT_CAPABILITIES", "PRODUCT_POSITIONING", "PRODUCT_TARGET_USERS", "PRODUCT_DESCRIPTION", "CHANNEL_REQUIREMENT", "USER_FEEDBACK"]
+    },
+    {
+      "name": "review.copy",
+      "stage": "COPY_REVIEW",
+      "version": "1.0.0",
+      "file": "review-copy.md",
+      "required_variables": ["CHANNEL", "PRODUCT_JSON", "TITLE", "COPY"]
+    },
+    {
+      "name": "review.visual",
+      "stage": "VISUAL_REVIEW",
+      "version": "1.0.0",
+      "file": "review-visual.md",
+      "required_variables": ["CHANNEL", "PRODUCT_JSON"]
+    },
+    {
+      "name": "review.bundle",
+      "stage": "BUNDLE_REVIEW",
+      "version": "1.0.0",
+      "file": "review-bundle.md",
+      "required_variables": ["CHANNEL", "PRODUCT_JSON", "TITLE", "COPY"]
+    }
+  ]
+}
