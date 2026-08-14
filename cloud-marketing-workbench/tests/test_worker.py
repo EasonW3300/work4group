@@ -53,7 +53,7 @@ def test_initial_generation_can_skip_copy_and_visual_reviews(app_services):
 
     def bundle(*_args):
         bundle_calls["count"] += 1
-        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none"}
+        return {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none", "notes": "通过"}
 
     provider.review_bundle = bundle
     job_id = service.create_job(campaign["id"], "INITIAL", None, {"disable_auto_review": True})

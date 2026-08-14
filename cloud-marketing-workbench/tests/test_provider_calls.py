@@ -7,10 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import backend.providers as providers
+import pytest
 from PIL import Image
 from backend.products import find_product
 from backend.prompts import review_prompt
 from backend.providers import MockProvider, OpenAIProvider
+from backend.provider_calls import ProviderCallError
 
 
 def test_mock_call_contract_preserves_legacy_values():
@@ -79,3 +81,35 @@ def test_openai_call_contract_keeps_raw_text_and_sanitizes_image_response():
     assert image_call.parsed["sha256"]
     assert "temporary.example" not in image_call.raw_response
     assert b64encode(image_bytes).decode("ascii") not in image_call.raw_response
+
+
+@pytest.mark.parametrize("payload", [
+    {"score": 1000, "blocking_issues": [], "suggestions": [], "issue_source": "unknown", "notes": "bad"},
+    {"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "none"},
+    {"score": 90, "blocking_issues": [], "suggestions": [], "notes": "missing source"},
+])
+def test_review_call_rejects_out_of_range_or_malformed_contracts(payload):
+    provider = MockProvider()
+    product = find_product("baizhi-01")
+    provider.review_bundle = lambda *_args: payload
+
+    with pytest.raises(ProviderCallError, match="审核模型输出不符合契约"):
+        provider.review_bundle_call(b"image", "标题", "正文", product, "general")
+
+
+def test_openai_labels_valid_json_with_invalid_review_contract_separately():
+    raw = json.dumps({"score": 90, "blocking_issues": [], "suggestions": [], "issue_source": "copy"})
+
+    class Responses:
+        def create(self, **kwargs):
+            return SimpleNamespace(output_text=raw)
+
+    provider = OpenAIProvider.__new__(OpenAIProvider)
+    provider.client = SimpleNamespace(responses=Responses())
+    provider.copy_review_model = "review-model"
+
+    with pytest.raises(ProviderCallError) as captured:
+        provider.review_copy_call("标题", "正文", find_product("baizhi-01"), "general")
+
+    assert captured.value.error_type == "CONTRACT_ERROR"
+    assert captured.value.raw_response == raw

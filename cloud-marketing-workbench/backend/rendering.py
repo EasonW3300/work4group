@@ -114,7 +114,8 @@ def inspect_asset(path: Path, expected: tuple[int, int], model_review: dict | No
         "blocking_issues": blocking,
         "commercial_score": commercial,
         "relevance_score": relevance,
-        "passed": not blocking and (visual_review_skipped or (commercial >= 80 and relevance >= 85)),
+        # CampaignService applies the configured review score policy; this layer only owns file validity.
+        "passed": not blocking,
         "technical_checks_passed": not issues,
         "visual_review_skipped": visual_review_skipped,
         "layout_checks": {"safe_margin": True, "title_overflow": False, "element_overlap": False},

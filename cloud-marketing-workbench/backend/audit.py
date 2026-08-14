@@ -5,6 +5,7 @@ from typing import Any
 
 from .database import Database, new_id, utc_now
 from .provider_calls import ProviderCall, ProviderCallError
+from .security import redact_secrets
 
 
 class PromptAuditRepository:
@@ -43,7 +44,7 @@ class PromptAuditRepository:
             """UPDATE prompt_executions
                SET status='FAILED',raw_response=?,error_type=?,error_message=?,finished_at=?
                WHERE id=?""",
-            (raw_response, error_type, str(error), utc_now(), execution_id),
+            (redact_secrets(raw_response), error_type, redact_secrets(error), utc_now(), execution_id),
         )
 
     def link_version(self, job_id: str | None, version_id: str, execution_ids: list[str] | None = None) -> None:

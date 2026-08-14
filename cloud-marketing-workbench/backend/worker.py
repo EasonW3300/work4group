@@ -5,6 +5,7 @@ import queue
 import threading
 
 from .database import utc_now
+from .security import redact_secrets
 
 # A single in-process worker serializes image jobs and SQLite writes for the first single-user release.
 
@@ -66,5 +67,5 @@ class JobWorker:
         except Exception as error:
             self.database.execute(
                 "UPDATE generation_jobs SET status='FAILED_RETRYABLE',error=?,updated_at=? WHERE id=?",
-                (str(error), utc_now(), job_id),
+                (redact_secrets(error), utc_now(), job_id),
             )

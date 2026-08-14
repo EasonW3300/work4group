@@ -60,6 +60,56 @@ def _normalize_generated_copy(payload: dict[str, Any], model: str) -> dict[str, 
     return {"title": title.strip(), "copy": copy.strip(), "model": model}
 
 
+def _normalize_review(payload: dict[str, Any], stage: str) -> dict[str, Any]:
+    """Validate untrusted review JSON before orchestration can treat it as a pass."""
+    try:
+        if not isinstance(payload, dict):
+            raise ValueError
+        normalized = dict(payload)
+        blocking = payload["blocking_issues"]
+        if not isinstance(blocking, list) or not all(isinstance(item, str) for item in blocking):
+            raise ValueError
+        normalized["blocking_issues"] = blocking
+        if not isinstance(payload["notes"], str):
+            raise ValueError
+
+        if stage == "VISUAL":
+            score_names = ("commercial_score", "relevance_score")
+        else:
+            score_names = ("score",)
+            allowed_sources = {"copy"} if stage == "COPY" else {"copy", "image", "both", "none"}
+            suggestions = payload["suggestions"]
+            if not isinstance(suggestions, list) or not all(isinstance(item, str) for item in suggestions):
+                raise ValueError
+            normalized["suggestions"] = suggestions
+
+        for name in score_names:
+            score = payload[name]
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not float(score).is_integer():
+                raise ValueError
+            score = int(score)
+            if not 0 <= score <= 100:
+                raise ValueError
+            normalized[name] = score
+
+        if stage != "VISUAL":
+            source = payload["issue_source"]
+            if source not in allowed_sources:
+                raise ValueError
+            normalized["issue_source"] = source
+        return normalized
+    except (KeyError, TypeError, ValueError):
+        raise RuntimeError(f"{stage} 审核模型输出不符合契约") from None
+
+
+def _validated_review_call(value: dict[str, Any], raw: str, model: str, stage: str) -> ProviderCall:
+    try:
+        normalized = _normalize_review(value, stage)
+    except Exception as error:
+        raise ProviderCallError(str(error), raw_response=raw, error_type="CONTRACT_ERROR") from error
+    return ProviderCall(normalized, raw, model, parsed=normalized)
+
+
 class ModelProvider(ABC):
     text_model = "mock-text"
     image_model = "mock-image"
@@ -103,17 +153,17 @@ class ModelProvider(ABC):
     def review_copy_call(self, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
         value = self.review_copy(title, copy, product, channel)
         raw = json.dumps(value, ensure_ascii=False)
-        return ProviderCall(value, raw, getattr(self, "copy_review_model", self.text_model), parsed=value)
+        return _validated_review_call(value, raw, getattr(self, "copy_review_model", self.text_model), "COPY")
 
     def review_visual_call(self, image_bytes: bytes, product: dict, channel: str) -> ProviderCall:
         value = self.review_visual(image_bytes, product, channel)
         raw = json.dumps(value, ensure_ascii=False)
-        return ProviderCall(value, raw, getattr(self, "visual_review_model", self.text_model), parsed=value)
+        return _validated_review_call(value, raw, getattr(self, "visual_review_model", self.text_model), "VISUAL")
 
     def review_bundle_call(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
         value = self.review_bundle(image_bytes, title, copy, product, channel)
         raw = json.dumps(value, ensure_ascii=False)
-        return ProviderCall(value, raw, getattr(self, "bundle_review_model", self.text_model), parsed=value)
+        return _validated_review_call(value, raw, getattr(self, "bundle_review_model", self.text_model), "BUNDLE")
 
 
 class MockProvider(ModelProvider):
@@ -294,7 +344,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
             value = _parse_json_text(raw)
         except Exception as error:
             raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
-        return ProviderCall(value, raw, self.copy_review_model, parsed=value)
+        return _validated_review_call(value, raw, self.copy_review_model, "COPY")
 
     def review_visual(self, image_bytes: bytes, product: dict, channel: str) -> dict:
         return self.review_visual_call(image_bytes, product, channel).value
@@ -314,7 +364,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
             value = _parse_json_text(raw)
         except Exception as error:
             raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
-        return ProviderCall(value, raw, self.visual_review_model, parsed=value)
+        return _validated_review_call(value, raw, self.visual_review_model, "VISUAL")
 
     def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
         return self.review_bundle_call(image_bytes, title, copy, product, channel).value
@@ -330,7 +380,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
             value = _parse_json_text(raw)
         except Exception as error:
             raise ProviderCallError(str(error), raw_response=raw, error_type="PARSE_ERROR") from error
-        return ProviderCall(value, raw, self.bundle_review_model, parsed=value)
+        return _validated_review_call(value, raw, self.bundle_review_model, "BUNDLE")
 
 
 class QwenProvider(OpenAIProvider):
@@ -486,7 +536,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
     def review_copy_call(self, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
         prompt = review_prompt("COPY", product, channel, title, copy).text
         raw, value = self._chat_response(prompt, model=self.copy_review_model)
-        return ProviderCall(value, raw, self.copy_review_model, parsed=value)
+        return _validated_review_call(value, raw, self.copy_review_model, "COPY")
 
     def review_visual(self, image_bytes: bytes, product: dict, channel: str) -> dict:
         return self.review_visual_call(image_bytes, product, channel).value
@@ -494,7 +544,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
     def review_visual_call(self, image_bytes: bytes, product: dict, channel: str) -> ProviderCall:
         prompt = review_prompt("VISUAL", product, channel).text
         raw, value = self._chat_response(prompt, image_bytes=image_bytes, model=self.visual_review_model)
-        return ProviderCall(value, raw, self.visual_review_model, parsed=value)
+        return _validated_review_call(value, raw, self.visual_review_model, "VISUAL")
 
     def review_bundle(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> dict:
         return self.review_bundle_call(image_bytes, title, copy, product, channel).value
@@ -502,7 +552,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
     def review_bundle_call(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
         prompt = review_prompt("BUNDLE", product, channel, title, copy).text
         raw, value = self._chat_response(prompt, image_bytes=image_bytes, model=self.bundle_review_model)
-        return ProviderCall(value, raw, self.bundle_review_model, parsed=value)
+        return _validated_review_call(value, raw, self.bundle_review_model, "BUNDLE")
 
 def create_provider(settings) -> ModelProvider:
     if settings.provider == "openai":

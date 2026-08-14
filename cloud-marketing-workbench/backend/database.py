@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS prompt_executions (
   job_id TEXT,
   campaign_id TEXT,
   version_id TEXT,
+  asset_id TEXT,
   review_report_id TEXT,
   stage TEXT NOT NULL,
   attempt INTEGER NOT NULL,

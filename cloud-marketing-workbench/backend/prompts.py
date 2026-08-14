@@ -6,7 +6,17 @@ from pathlib import Path
 from .prompt_registry import PromptRegistry, RenderedPrompt
 
 
-PROMPT_REGISTRY = PromptRegistry.from_directory(Path(__file__).resolve().parents[1] / "prompts")
+SYSTEM_PROMPT_TEMPLATES = {
+    "copy.xiaohongshu": "COPY_GENERATION",
+    "copy.general": "COPY_GENERATION",
+    "image.poster": "IMAGE_GENERATION",
+    "review.copy": "COPY_REVIEW",
+    "review.visual": "VISUAL_REVIEW",
+    "review.bundle": "BUNDLE_REVIEW",
+}
+PROMPT_REGISTRY = PromptRegistry.from_directory(
+    Path(__file__).resolve().parents[1] / "prompts", required_templates=SYSTEM_PROMPT_TEMPLATES
+)
 PROMPT_VERSION = "digital-silhouette-universe-v1"
 COPY_PROMPT_VERSIONS = {
     "xiaohongshu": "xiaohongshu-product-copy-v2",

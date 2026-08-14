@@ -47,6 +47,19 @@ def test_stage_specific_models_override_fallbacks(monkeypatch):
     assert settings.bundle_review_model == "bundle-stage"
 
 
+def test_openai_visual_reviews_fall_back_to_openai_text_model(monkeypatch):
+    monkeypatch.setenv("CLOUD_MARKETING_PROVIDER", "openai")
+    monkeypatch.setenv("CLOUD_MARKETING_TEXT_MODEL", "openai-text")
+    monkeypatch.setenv("CLOUD_MARKETING_VISION_MODEL", "qwen-vision")
+    monkeypatch.delenv("CLOUD_MARKETING_VISUAL_REVIEW_MODEL", raising=False)
+    monkeypatch.delenv("CLOUD_MARKETING_BUNDLE_REVIEW_MODEL", raising=False)
+
+    settings = Settings.from_env()
+
+    assert settings.visual_review_model == "openai-text"
+    assert settings.bundle_review_model == "openai-text"
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
