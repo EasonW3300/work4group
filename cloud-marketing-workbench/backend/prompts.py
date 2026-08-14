@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from .prompt_registry import PromptRegistry
@@ -78,3 +79,19 @@ def image_prompt(product: dict, channel: str, feedback: str = "") -> str:
         },
     )
     return f"use_case=ads-marketing\nPrompt template version: {rendered.version}\n\n{rendered.text}"
+
+
+def review_prompt(stage: str, product: dict, channel: str, title: str = "", copy: str = ""):
+    try:
+        name = {"COPY": "review.copy", "VISUAL": "review.visual", "BUNDLE": "review.bundle"}[stage]
+    except KeyError as error:
+        raise ValueError(f"不支持的审核阶段：{stage}") from error
+    return PROMPT_REGISTRY.render(
+        name,
+        {
+            "CHANNEL": channel,
+            "PRODUCT_JSON": json.dumps(product, ensure_ascii=False),
+            "TITLE": title,
+            "COPY": copy,
+        },
+    )
