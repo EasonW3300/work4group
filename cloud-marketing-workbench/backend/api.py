@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,6 +12,7 @@ from .config import Settings
 from .database import Database
 from .exports import ExportService
 from .providers import create_provider
+from .publish import PublishService
 from .service import CampaignService, ConflictError, NotFoundError
 from .worker import JobWorker
 
@@ -25,6 +26,7 @@ provider = create_provider(settings)
 service = CampaignService(database, provider, settings)
 worker = JobWorker(database, service)
 export_service = ExportService(database, settings)
+publish_service = PublishService(database, service, settings)
 
 
 @asynccontextmanager
@@ -65,6 +67,10 @@ class SaveRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
+
+
+class PublishRequest(BaseModel):
+    platform_ids: list[str] = Field(default_factory=list)
 
 
 def api_call(callback):
@@ -170,6 +176,42 @@ def confirm_action(action_id: str, request: Optional[ConfirmActionRequest] = Non
 @app.post("/api/chat/actions/{action_id}/cancel")
 def cancel_action(action_id: str):
     return api_call(lambda: service.resolve_action(action_id, False))
+
+
+@app.get("/api/publish/platforms")
+def publish_platforms():
+    return api_call(lambda: {"platforms": publish_service.list_platforms()})
+
+
+@app.post("/api/publish/platforms/{platform_id}/login")
+def publish_login(platform_id: str):
+    return api_call(lambda: publish_service.set_platform_auth(platform_id, True))
+
+
+@app.post("/api/publish/platforms/{platform_id}/logout")
+def publish_logout(platform_id: str):
+    return api_call(lambda: publish_service.set_platform_auth(platform_id, False))
+
+
+@app.post("/api/publish/campaigns/{campaign_id}")
+def publish_campaign(campaign_id: str, request: PublishRequest, http_request: Request):
+    return api_call(
+        lambda: publish_service.publish_campaign(
+            campaign_id,
+            request.platform_ids,
+            str(http_request.base_url).rstrip("/"),
+        )
+    )
+
+
+@app.get("/api/publish/records/{record_id}")
+def publish_record(record_id: str):
+    return api_call(lambda: publish_service.get_record(record_id))
+
+
+@app.post("/api/publish/records/{record_id}/validate")
+def publish_validate(record_id: str):
+    return api_call(lambda: publish_service.validate_record(record_id))
 
 
 @app.post("/api/campaigns/{campaign_id}/exports")

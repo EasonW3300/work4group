@@ -775,12 +775,14 @@
   async function initPublish() {
     const requested = getQuery('product');
     let product = null;
+    let campaign = null;
     const candidates = requested ? [Data.findProduct(requested)].filter(Boolean) : Data.PRODUCTS;
     for (const candidate of candidates) {
       try {
-        const campaign = await api(`/api/campaigns/by-product/${encodeURIComponent(candidate.id)}`);
-        if (campaign.channels.xiaohongshu.saved || campaign.channels.general.saved) {
+        const fetchedCampaign = await api(`/api/campaigns/by-product/${encodeURIComponent(candidate.id)}`);
+        if (fetchedCampaign.channels.xiaohongshu.saved || fetchedCampaign.channels.general.saved) {
           product = candidate;
+          campaign = fetchedCampaign;
           break;
         }
       } catch (_error) {
@@ -791,6 +793,12 @@
     const empty = document.querySelector('[data-empty-state]');
     const grid = document.querySelector('[data-platform-grid]');
     const publishSelected = document.querySelector('[data-action="publish-selected"]');
+    const platformSnapshot = await api('/api/publish/platforms');
+    const platformAuth = { ...state.platformAuth };
+    platformSnapshot.platforms.forEach((platform) => {
+      platformAuth[platform.id] = Boolean(platform.authenticated);
+    });
+    persist({ ...state, platformAuth });
 
     if (product) {
       productHost.textContent = product.name;
@@ -800,11 +808,67 @@
       empty.hidden = false;
     }
 
+    function platformCanPublish(platformId) {
+      if (!campaign) return false;
+      if (platformId === 'xiaohongshu') return Boolean(campaign.channels.xiaohongshu.saved);
+      return Boolean(campaign.channels.general.saved);
+    }
+
+    function showPublishSummary(result) {
+      const content = element('div', 'publish-result');
+      content.append(element('p', 'text-meta', `本次生成 ${result.results.length} 个平台发布副本。`));
+      result.results.forEach((item) => {
+        const block = element('section', 'publish-result-item');
+        block.append(
+          element('h3', '', item.platform_name || item.platform_id),
+          element('p', 'text-meta', `状态：${item.status}`),
+          element('p', 'text-meta', `发布记录：${item.id}`),
+          element('p', 'text-meta', `二维码记录：${item.qr_record_id || '无'}`)
+        );
+        if (item.status === 'SUCCEEDED' && item.qr_payload) {
+          const target = element('a', 'btn btn-text', '查看二维码目标');
+          target.href = item.qr_payload;
+          target.target = '_blank';
+          target.rel = 'noopener noreferrer';
+          block.append(target);
+        }
+        if (item.status === 'SUCCEEDED' && item.image_url) {
+          const imageLink = element('a', 'btn btn-text', '查看发布图');
+          imageLink.href = item.image_url;
+          imageLink.target = '_blank';
+          imageLink.rel = 'noopener noreferrer';
+          block.append(imageLink);
+        }
+        if (item.error) block.append(element('p', 'text-danger', item.error));
+        content.append(block);
+      });
+      openModal({ title: `${product.name} 发布副本生成结果`, content });
+    }
+
+    async function publishPlatforms(targetPlatformIds) {
+      if (!product || !campaign) return;
+      const uniqueIds = [...new Set(targetPlatformIds)].filter((platformId) => state.platformAuth[platformId] && platformCanPublish(platformId));
+      if (!uniqueIds.length) return;
+      const hideLoading = showGenerationLoading('正在复制原图并叠加平台二维码…');
+      try {
+        const result = await api(`/api/publish/campaigns/${campaign.id}`, {
+          method: 'POST',
+          body: JSON.stringify({ platform_ids: uniqueIds })
+        });
+        showPublishSummary(result);
+      } catch (error) {
+        showToast(error.message);
+      } finally {
+        hideLoading();
+      }
+    }
+
     function renderPlatforms() {
       grid.replaceChildren();
       Data.PLATFORMS.forEach((platform) => {
         const authenticated = state.platformAuth[platform.id];
         const selected = state.selectedPlatforms.includes(platform.id);
+        const available = platformCanPublish(platform.id);
         const card = element('article', `card platform-card${selected ? ' is-selected' : ''}`);
         card.dataset.platformCard = platform.id;
         card.dataset.odId = `platform-card-${platform.id}`;
@@ -813,51 +877,58 @@
         const select = element('input', 'platform-select');
         select.type = 'checkbox';
         select.checked = selected;
-        select.disabled = !authenticated;
+        select.disabled = !authenticated || !available;
         select.dataset.platformSelect = platform.id;
         select.dataset.odId = `platform-select-${platform.id}`;
         select.setAttribute('aria-label', `选择${platform.name}`);
         selectWrap.append(select);
         const identity = element('div');
         const title = element('h3', '', platform.name);
-        const status = element('p', 'text-meta', authenticated ? '已登录' : '未登录');
+        const status = element('p', 'text-meta', authenticated ? (available ? '已登录' : '缺少已保存素材') : '未登录');
         identity.append(title, status);
         const login = element('button', 'btn btn-secondary', authenticated ? '退出登录' : '登录');
         login.type = 'button';
         login.dataset.action = 'login';
         login.dataset.odId = `login-${platform.id}`;
         head.append(selectWrap, identity, login);
-        const publish = element('button', 'btn btn-secondary', '发布');
+        const publish = element('button', 'btn btn-secondary', '生成发布副本');
         publish.type = 'button';
         publish.dataset.action = 'publish-one';
         publish.dataset.odId = `publish-${platform.id}`;
-        // 多平台已选时统一通过“一键发布”提交，避免同一平台误走单独发布流程。
-        publish.disabled = !authenticated || !product || (selected && state.selectedPlatforms.length >= 2);
+        publish.disabled = !authenticated || !product || !available || (selected && state.selectedPlatforms.length >= 2);
 
-        login.addEventListener('click', () => {
-          persist(State.setPlatformAuthenticated(state, platform.id, !authenticated));
-          showToast(`${platform.name}${authenticated ? '已退出模拟登录' : '已完成模拟登录'}`);
-          renderPlatforms();
+        login.addEventListener('click', async () => {
+          try {
+            const next = await api(`/api/publish/platforms/${encodeURIComponent(platform.id)}/${authenticated ? 'logout' : 'login'}`, { method: 'POST' });
+            persist({
+              ...state,
+              platformAuth: { ...state.platformAuth, [platform.id]: next.authenticated },
+              selectedPlatforms: next.authenticated ? state.selectedPlatforms : state.selectedPlatforms.filter((id) => id !== platform.id)
+            });
+            showToast(`${platform.name}${next.authenticated ? '已完成模拟登录' : '已退出模拟登录'}`);
+            renderPlatforms();
+          } catch (error) {
+            showToast(error.message);
+          }
         });
         select.addEventListener('change', () => {
           persist(State.togglePlatformSelection(state, platform.id));
           renderPlatforms();
         });
-        publish.addEventListener('click', () => showToast(`已提交［${product.name}］至［${platform.name}］（演示）`));
+        publish.addEventListener('click', () => publishPlatforms([platform.id]));
         card.append(head, publish);
         grid.append(card);
       });
-      publishSelected.disabled = !product || state.selectedPlatforms.length === 0;
+      publishSelected.disabled = !product || state.selectedPlatforms.filter((id) => state.platformAuth[id] && platformCanPublish(id)).length === 0;
     }
 
     publishSelected.addEventListener('click', () => {
       if (!product) return;
-      const names = Data.PLATFORMS.filter((platform) => state.selectedPlatforms.includes(platform.id)).map((platform) => platform.name);
-      if (!names.length) return;
-      showToast(`已将［${product.name}］提交至：${names.join('、')}（演示）`);
+      publishPlatforms(state.selectedPlatforms);
     });
     renderPlatforms();
   }
+
 
   const initializers = {
     overview: initOverview,

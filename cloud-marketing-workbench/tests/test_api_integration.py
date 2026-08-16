@@ -53,6 +53,36 @@ def test_same_origin_api_generate_edit_save_and_static_pages(tmp_path, monkeypat
             f"/api/campaigns/{campaign['id']}/channels/general/save",
             json={"base_version_id": general["id"], "title": general["title"], "copy": general["copy"]},
         ).status_code == 200
+
+        assert client.post("/api/publish/platforms/xiaohongshu/login").status_code == 200
+        assert client.post("/api/publish/platforms/wechat/login").status_code == 200
+        publish = client.post(
+            f"/api/publish/campaigns/{campaign['id']}",
+            json={"platform_ids": ["xiaohongshu", "wechat"]},
+        )
+        assert publish.status_code == 200
+        publish_payload = publish.json()
+        assert len(publish_payload["results"]) == 2
+        assert all(item["status"] == "SUCCEEDED" for item in publish_payload["results"])
+        first_publish = publish_payload["results"][0]
+        assert first_publish["qr_record_id"].startswith("qr_")
+        assert first_publish["qr_payload"] == first_publish["source_url"]
+        assert first_publish["validation"]["passed"] is True
+        assert first_publish["validation"]["decoder"]["decoded_text"] == first_publish["qr_payload"]
+        assert first_publish["qr_bounds"]["size"] >= 160
+        assert first_publish["original_image_path"]
+        assert first_publish["final_image_path"] != first_publish["original_image_path"]
+        assert client.get(first_publish["image_url"]).status_code == 200
+        assert client.get(first_publish["qr_url"]).status_code == 200
+        validate = client.post(f"/api/publish/records/{first_publish['id']}/validate")
+        assert validate.status_code == 200
+        assert validate.json()["validation"]["passed"] is True
+        repeat_publish = client.post(
+            f"/api/publish/campaigns/{campaign['id']}",
+            json={"platform_ids": ["xiaohongshu"]},
+        )
+        assert repeat_publish.status_code == 200
+        assert repeat_publish.json()["results"][0]["id"] == first_publish["id"]
         export = client.post(f"/api/campaigns/{campaign['id']}/exports")
         assert export.status_code == 200
         manifest = export.json()

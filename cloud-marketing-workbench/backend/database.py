@@ -84,6 +84,37 @@ CREATE TABLE IF NOT EXISTS prompt_executions (
   started_at TEXT NOT NULL,
   finished_at TEXT
 );
+CREATE TABLE IF NOT EXISTS platform_authorizations (
+  platform_id TEXT PRIMARY KEY,
+  account_label TEXT NOT NULL,
+  is_authenticated INTEGER NOT NULL,
+  access_token TEXT NOT NULL,
+  refreshed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS publish_records (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  product_id TEXT NOT NULL REFERENCES products(id),
+  platform_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  version_id TEXT NOT NULL REFERENCES channel_versions(id),
+  source_url TEXT NOT NULL,
+  qr_record_id TEXT NOT NULL DEFAULT '',
+  qr_payload TEXT NOT NULL DEFAULT '',
+  qr_path TEXT NOT NULL,
+  original_image_path TEXT NOT NULL DEFAULT '',
+  final_image_path TEXT NOT NULL,
+  qr_bounds_json TEXT NOT NULL DEFAULT '{}',
+  validation_json TEXT NOT NULL DEFAULT '{}',
+  sha256 TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  published_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS exports (
   id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   manifest_json TEXT NOT NULL, archive_path TEXT NOT NULL, created_at TEXT NOT NULL
@@ -93,6 +124,7 @@ CREATE INDEX IF NOT EXISTS idx_versions_campaign_channel ON channel_versions(cam
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_job ON prompt_executions(job_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_campaign ON prompt_executions(campaign_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_version ON prompt_executions(version_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_publish_records_identity ON publish_records(campaign_id, platform_id, version_id);
 """
 
 
@@ -128,6 +160,7 @@ class Database:
         with self._lock, self.connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(SCHEMA)
+            self._ensure_publish_columns(connection)
             now = utc_now()
             for product in PRODUCTS:
                 connection.execute(
@@ -139,6 +172,19 @@ class Database:
                 "UPDATE generation_jobs SET status='FAILED_RETRYABLE', error='服务重启中断任务', updated_at=? WHERE status='RUNNING'",
                 (now,),
             )
+
+    def _ensure_publish_columns(self, connection: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(publish_records)").fetchall()}
+        additions = {
+            "qr_record_id": "TEXT NOT NULL DEFAULT ''",
+            "qr_payload": "TEXT NOT NULL DEFAULT ''",
+            "original_image_path": "TEXT NOT NULL DEFAULT ''",
+            "qr_bounds_json": "TEXT NOT NULL DEFAULT '{}'",
+            "validation_json": "TEXT NOT NULL DEFAULT '{}'",
+        }
+        for column, definition in additions.items():
+            if column not in columns:
+                connection.execute(f"ALTER TABLE publish_records ADD COLUMN {column} {definition}")
 
     def one(self, query: str, params: tuple[Any, ...] = ()) -> dict | None:
         with self.connect() as connection:
