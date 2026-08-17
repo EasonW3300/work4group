@@ -73,3 +73,39 @@ def test_invalid_review_configuration_fails(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=name):
         Settings.from_env()
+
+
+def test_tracking_paths_and_public_base_url_defaults(monkeypatch):
+    for name in (
+        "CLOUD_MARKETING_PUBLIC_BASE_URL",
+        "CLOUD_MARKETING_QR_CODE_DIR",
+        "CLOUD_MARKETING_LEAD_EXPORT_PATH",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = Settings.from_env()
+
+    assert settings.public_base_url == "http://127.0.0.1:8000"
+    assert settings.resolved_qr_code_dir == settings.data_dir / "qrcodes"
+    assert settings.resolved_lead_export_path == settings.data_dir / "leads.xlsx"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://marketing.example.com",
+        "ftp://marketing.example.com",
+        "https://user:secret@marketing.example.com",
+        "https://marketing.example.com/?token=secret",
+    ],
+)
+def test_invalid_public_base_url_fails(monkeypatch, url):
+    monkeypatch.setenv("CLOUD_MARKETING_PUBLIC_BASE_URL", url)
+    with pytest.raises(ValueError, match="CLOUD_MARKETING_PUBLIC_BASE_URL"):
+        Settings.from_env()
+
+
+def test_https_public_base_url_is_normalized(monkeypatch):
+    monkeypatch.setenv("CLOUD_MARKETING_PUBLIC_BASE_URL", "https://marketing.example.com/tracking/")
+    settings = Settings.from_env()
+    assert settings.public_base_url == "https://marketing.example.com/tracking"

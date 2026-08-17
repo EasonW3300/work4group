@@ -84,6 +84,29 @@ CREATE TABLE IF NOT EXISTS prompt_executions (
   started_at TEXT NOT NULL,
   finished_at TEXT
 );
+CREATE TABLE IF NOT EXISTS tracking_qr_codes (
+  id TEXT PRIMARY KEY,
+  product_id TEXT NOT NULL REFERENCES products(id),
+  platform_id TEXT NOT NULL CHECK(platform_id IN ('xiaohongshu','wechat')),
+  source_key TEXT NOT NULL,
+  landing_url TEXT NOT NULL,
+  image_path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(product_id, platform_id, source_key)
+);
+CREATE TABLE IF NOT EXISTS lead_submissions (
+  id TEXT PRIMARY KEY,
+  qr_code_id TEXT NOT NULL REFERENCES tracking_qr_codes(id) ON DELETE CASCADE,
+  product_id TEXT NOT NULL REFERENCES products(id),
+  platform_id TEXT NOT NULL CHECK(platform_id IN ('xiaohongshu','wechat')),
+  source_key TEXT NOT NULL,
+  mobile TEXT NOT NULL,
+  masked_mobile TEXT NOT NULL,
+  mobile_hash TEXT NOT NULL,
+  submitted_at TEXT NOT NULL,
+  UNIQUE(qr_code_id, mobile_hash)
+);
 CREATE TABLE IF NOT EXISTS exports (
   id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   manifest_json TEXT NOT NULL, archive_path TEXT NOT NULL, created_at TEXT NOT NULL
@@ -93,6 +116,7 @@ CREATE INDEX IF NOT EXISTS idx_versions_campaign_channel ON channel_versions(cam
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_job ON prompt_executions(job_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_campaign ON prompt_executions(campaign_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_version ON prompt_executions(version_id);
+CREATE INDEX IF NOT EXISTS idx_lead_submissions_submitted_at ON lead_submissions(submitted_at);
 """
 
 
