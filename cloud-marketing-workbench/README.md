@@ -63,3 +63,71 @@ OpenAI 冒烟测试仍由 `RUN_OPENAI_SMOKE=1` 控制。
 | `CLOUD_MARKETING_MAX_REVIEW_ATTEMPTS` | `3` | `1–5` |
 
 分数或轮数无法解析、或超出有效范围时，服务会在启动阶段直接报错。“禁止自动审核”仍只跳过 COPY Review 和 VISUAL Review，BUNDLE Review 始终执行。
+
+## 手机号统计与二维码入口
+
+跟踪链路支持三个内置产品以及 `xiaohongshu`、`wechat` 两个平台。SQLite 是手机号统计的唯一真源；`backend/data/leads.xlsx` 是每次有效提交后从 SQLite 全量重建的派生文件。Excel 正被占用或写入失败时，手机号记录仍会保留，接口返回 `excel_synced: false`，下一次提交或服务启动会再次尝试重建。
+
+本地开发沿用默认地址即可：
+
+```dotenv
+CLOUD_MARKETING_PUBLIC_BASE_URL=http://127.0.0.1:8000
+CLOUD_MARKETING_QR_CODE_DIR=backend/data/qrcodes
+CLOUD_MARKETING_LEAD_EXPORT_PATH=backend/data/leads.xlsx
+```
+
+`CLOUD_MARKETING_PUBLIC_BASE_URL` 会写入二维码。除 `localhost`、`127.0.0.1` 和 `::1` 外，其他地址必须使用 HTTPS；正式扫码验收前应将其设为手机可访问的公网 HTTPS 地址并重启服务。二维码和已有记录按照生成时的 URL 保持不变，如需切换域名，应使用新的 `source` 生成新记录。
+
+### 创建与使用二维码
+
+创建二维码：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/tracking/qrcodes \
+  -H 'Content-Type: application/json' \
+  -d '{"product_id":"baizhi-01","platform_id":"xiaohongshu","source":"pub_demo_001"}'
+```
+
+同一 `product_id + platform_id + source` 会始终返回同一条记录。`source` 必须匹配 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`，建议使用第二部分发布记录 ID；在发布模块尚未落表时也可以使用稳定、唯一的来源字符串。HTTP 响应只包含二维码的 `image_url`，不会暴露服务器文件路径。
+
+手机扫码后进入 `/lead.html`。页面会根据 `qr`、`product`、`platform`、`source` 四个参数向后端复核上下文，合法手机号提交成功后跳转到产品快照中的官方地址。相同二维码和手机号重复提交返回 `duplicate`，不会增加统计行。接口和页面响应只显示类似 `138****8000` 的脱敏号码。
+
+Excel 固定列为：`手机号｜产品名｜社交平台名｜来源｜提交时间`。提交时间使用 SQLite 中的 UTC ISO 8601 时间。
+
+### 与第二、第四部分交接
+
+第二部分在生成发布记录后，向二维码接口传递以下稳定字段：
+
+```json
+{
+  "product_id": "baizhi-01",
+  "platform_id": "xiaohongshu",
+  "source": "pub_demo_001"
+}
+```
+
+第四部分需要把二维码文件合入发布素材时，直接调用 Python 内部接口；它返回二维码文件 `Path`、落地 URL 和二维码记录 ID：
+
+```python
+qr_path, landing_url, qr_id = tracking_service.get_publish_asset(
+    product_id="baizhi-01",
+    platform_id="xiaohongshu",
+    source="pub_demo_001",
+)
+```
+
+跳转官网地址由后端产品白名单决定，不接受客户端传入 URL。当前模块不包含二维码叠图、真实社交平台发布、权限体系或正式公网部署。
+
+### 测试
+
+核心模块测试：
+
+```bash
+.venv/bin/pytest -q tests/test_lead_tracking.py tests/test_api_integration.py
+```
+
+测试覆盖手机号校验与脱敏、上下文防篡改、二维码幂等和 ZXing 反向解码、PNG 尺寸与静区、SQLite 去重、Excel 内容、同步失败恢复以及落地页安全渲染。完整回归仍使用：
+
+```bash
+.venv/bin/pytest -q tests
+```
