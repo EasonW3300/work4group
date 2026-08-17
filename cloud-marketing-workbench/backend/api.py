@@ -3,14 +3,16 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import Settings
 from .database import Database
 from .exports import ExportService
+from .lead_tracking import LeadTrackingNotFoundError, LeadTrackingService
 from .providers import create_provider
 from .service import CampaignService, ConflictError, NotFoundError
 from .worker import JobWorker
@@ -25,6 +27,7 @@ provider = create_provider(settings)
 service = CampaignService(database, provider, settings)
 worker = JobWorker(database, service)
 export_service = ExportService(database, settings)
+tracking_service = LeadTrackingService(database, settings)
 
 
 @asynccontextmanager
@@ -37,6 +40,20 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="云产品营销内容工作台", lifespan=lifespan)
 app.mount("/assets", StaticFiles(directory=settings.asset_dir), name="assets")
+
+
+@app.exception_handler(RequestValidationError)
+async def sanitized_validation_error(_request: Request, error: RequestValidationError):
+    # Pydantic normally echoes invalid request values; lead requests can contain a full phone number.
+    detail = [
+        {
+            "type": item.get("type", "validation_error"),
+            "loc": list(item.get("loc", ())),
+            "msg": item.get("msg", "请求格式不合法"),
+        }
+        for item in error.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 class VersionRequest(BaseModel):
@@ -67,10 +84,27 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
 
 
+class QRCodeRequest(BaseModel):
+    product_id: str
+    platform_id: str
+    source: str
+
+
+class LeadRequest(BaseModel):
+    qr_id: str
+    product_id: str
+    platform_id: str
+    source: str
+    # Keep this uncoerced so framework validation errors never echo a submitted phone number.
+    mobile: object
+
+
 def api_call(callback):
     try:
         return callback()
     except NotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except LeadTrackingNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -81,6 +115,44 @@ def api_call(callback):
 @app.get("/api/health")
 def health():
     return {"status": "ok", "provider": settings.provider}
+
+
+@app.post("/api/tracking/qrcodes")
+def create_tracking_qr(request: QRCodeRequest):
+    return api_call(
+        lambda: tracking_service.create_qr_code(
+            request.product_id,
+            request.platform_id,
+            request.source,
+        ).public_view()
+    )
+
+
+@app.get("/api/tracking/qrcodes/{qr_id}")
+def get_tracking_qr(qr_id: str):
+    return api_call(lambda: tracking_service.get_qr_code(qr_id).public_view())
+
+
+@app.get("/api/tracking/qrcodes/{qr_id}/image")
+def get_tracking_qr_image(qr_id: str):
+    record = api_call(lambda: tracking_service.get_qr_code(qr_id))
+    path = record.image_path.resolve()
+    if path.parent != settings.resolved_qr_code_dir.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail="二维码图片不存在")
+    return FileResponse(path, media_type="image/png", filename=f"{record.id}.png")
+
+
+@app.post("/api/tracking/leads")
+def create_tracking_lead(request: LeadRequest):
+    return api_call(
+        lambda: tracking_service.submit_lead(
+            request.qr_id,
+            request.product_id,
+            request.platform_id,
+            request.source,
+            request.mobile,
+        ).public_view()
+    )
 
 
 @app.post("/api/products/{product_id}/campaigns")

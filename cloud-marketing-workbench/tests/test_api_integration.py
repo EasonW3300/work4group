@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import importlib
+import io
 import time
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 
 def wait_for_job(client: TestClient, job_id: str) -> dict:
@@ -36,6 +38,78 @@ def test_same_origin_api_generate_edit_save_and_static_pages(tmp_path, monkeypat
         assert client.get("/api/internal/jobs/job_missing/audit").status_code == 404
         assert client.get("/prompt-audit.html").status_code == 200
         assert client.get("/prompt-audit.js").status_code == 200
+
+        qr_response = client.post(
+            "/api/tracking/qrcodes",
+            json={"product_id": "baizhi-01", "platform_id": "xiaohongshu", "source": "pub_api_001"},
+        )
+        assert qr_response.status_code == 200
+        qr_record = qr_response.json()
+        assert qr_record["product_name"] == "MonkeyScan"
+        assert qr_record["platform_name"] == "小红书"
+        assert "image_path" not in qr_record
+        assert client.post(
+            "/api/tracking/qrcodes",
+            json={"product_id": "baizhi-01", "platform_id": "xiaohongshu", "source": "pub_api_001"},
+        ).json()["id"] == qr_record["id"]
+
+        context = client.get(f"/api/tracking/qrcodes/{qr_record['id']}")
+        assert context.status_code == 200
+        assert context.json() == qr_record
+        image_response = client.get(qr_record["image_url"])
+        assert image_response.status_code == 200
+        assert image_response.headers["content-type"] == "image/png"
+        with Image.open(io.BytesIO(image_response.content)) as qr_image:
+            assert qr_image.size == (512, 512)
+
+        lead_payload = {
+            "qr_id": qr_record["id"],
+            "product_id": "baizhi-01",
+            "platform_id": "xiaohongshu",
+            "source": "pub_api_001",
+            "mobile": "13800138000",
+        }
+        lead_response = client.post("/api/tracking/leads", json=lead_payload)
+        assert lead_response.status_code == 200
+        assert lead_response.json() == {
+            "status": "recorded",
+            "masked_mobile": "138****8000",
+            "redirect_url": "https://monkeyscan-ai.com/",
+            "excel_synced": False,
+        }
+        assert "13800138000" not in lead_response.text
+        assert client.post("/api/tracking/leads", json=lead_payload).json()["status"] == "duplicate"
+
+        tampered = {**lead_payload, "source": "pub_tampered"}
+        assert client.post("/api/tracking/leads", json=tampered).status_code == 422
+        invalid_mobile = {**lead_payload, "mobile": "12345678901"}
+        invalid_response = client.post("/api/tracking/leads", json=invalid_mobile)
+        assert invalid_response.status_code == 422
+        assert "12345678901" not in invalid_response.text
+        missing_context = client.post("/api/tracking/leads", json={"mobile": "13800138000"})
+        assert missing_context.status_code == 422
+        assert "13800138000" not in missing_context.text
+        assert client.get("/api/tracking/qrcodes/qr_missing").status_code == 404
+        assert client.post(
+            "/api/tracking/qrcodes",
+            json={"product_id": "missing", "platform_id": "xiaohongshu", "source": "pub_api_001"},
+        ).status_code == 422
+        assert client.post(
+            "/api/tracking/qrcodes",
+            json={"product_id": "baizhi-01", "platform_id": "douyin", "source": "pub_api_001"},
+        ).status_code == 422
+        assert client.post(
+            "/api/tracking/qrcodes",
+            json={"product_id": "baizhi-01", "platform_id": "wechat", "source": "bad source"},
+        ).status_code == 422
+
+        lead_page = client.get("/lead.html")
+        lead_script = client.get("/lead.js")
+        assert lead_page.status_code == 200 and 'type="tel"' in lead_page.text
+        assert 'inputmode="numeric"' in lead_page.text
+        assert lead_script.status_code == 200
+        assert "innerHTML" not in lead_script.text
+        assert "localStorage" not in lead_script.text
 
         campaign = client.get("/api/campaigns/by-product/baichuan-01").json()
         channel = campaign["channels"]["xiaohongshu"]["draft"]
