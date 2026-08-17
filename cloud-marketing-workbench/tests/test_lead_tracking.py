@@ -5,6 +5,7 @@ from datetime import datetime
 
 import pytest
 import zxingcpp
+from openpyxl import load_workbook
 from PIL import Image
 
 from backend.lead_tracking import (
@@ -117,6 +118,8 @@ def test_lead_submission_records_once_and_uses_official_url(tracking_service):
     assert duplicate.status == "duplicate"
     assert first.masked_mobile == "138****8000"
     assert first.redirect_url == "https://rivers.chaitin.cn/product/co2hvtla60nc73dirk3g"
+    assert first.excel_synced is True
+    assert duplicate.excel_synced is True
     assert tracking_service.database.one("SELECT COUNT(*) AS count FROM lead_submissions")["count"] == 1
     row = tracking_service.database.one("SELECT * FROM lead_submissions")
     assert row["product_id"] == "baichuan-01"
@@ -144,3 +147,59 @@ def test_lead_submission_rejects_tampered_qr_context(tracking_service, product_i
 def test_missing_qr_is_not_found(tracking_service):
     with pytest.raises(LeadTrackingNotFoundError, match="不存在"):
         tracking_service.get_qr_code("qr_missing")
+
+
+def test_excel_is_rebuilt_from_sqlite_with_fixed_columns(tracking_service):
+    first_qr = tracking_service.create_qr_code("baizhi-01", "xiaohongshu", "pub_excel_01")
+    second_qr = tracking_service.create_qr_code("baizhi-02", "wechat", "pub_excel_02")
+    tracking_service.submit_lead(first_qr.id, "baizhi-01", "xiaohongshu", "pub_excel_01", "13800138000")
+    tracking_service.submit_lead(second_qr.id, "baizhi-02", "wechat", "pub_excel_02", "19912345678")
+
+    export_path = tracking_service.settings.resolved_lead_export_path
+    workbook = load_workbook(export_path, read_only=True, data_only=True)
+    rows = list(workbook.active.values)
+    workbook.close()
+
+    assert rows[0] == ("手机号", "产品名", "社交平台名", "来源", "提交时间")
+    assert [row[:4] for row in rows[1:]] == [
+        ("13800138000", "MonkeyScan", "小红书", "pub_excel_01"),
+        ("19912345678", "MonkeyCode", "微信公众号", "pub_excel_02"),
+    ]
+    assert all(datetime.fromisoformat(row[4]).utcoffset().total_seconds() == 0 for row in rows[1:])
+
+
+def test_excel_failure_keeps_sqlite_and_later_duplicate_recovers(tracking_service, monkeypatch):
+    from backend import lead_exports
+
+    record = tracking_service.create_qr_code("baizhi-01", "wechat", "pub_recovery")
+    real_replace = lead_exports.os.replace
+
+    def fail_replace(_source, _destination):
+        raise PermissionError("spreadsheet is in use")
+
+    monkeypatch.setattr(lead_exports.os, "replace", fail_replace)
+    first = tracking_service.submit_lead(record.id, "baizhi-01", "wechat", "pub_recovery", "15300001111")
+    assert first.status == "recorded"
+    assert first.excel_synced is False
+    assert tracking_service.database.one("SELECT COUNT(*) AS count FROM lead_submissions")["count"] == 1
+    assert not tracking_service.settings.resolved_lead_export_path.exists()
+    assert list(tracking_service.settings.resolved_lead_export_path.parent.glob(".*.xlsx.tmp")) == []
+
+    monkeypatch.setattr(lead_exports.os, "replace", real_replace)
+    recovered = tracking_service.submit_lead(record.id, "baizhi-01", "wechat", "pub_recovery", "15300001111")
+    assert recovered.status == "duplicate"
+    assert recovered.excel_synced is True
+    workbook = load_workbook(tracking_service.settings.resolved_lead_export_path, read_only=True, data_only=True)
+    assert list(workbook.active.values)[1][:4] == ("15300001111", "MonkeyScan", "微信公众号", "pub_recovery")
+    workbook.close()
+
+
+def test_service_start_sync_can_recreate_missing_excel(tracking_service):
+    record = tracking_service.create_qr_code("baizhi-01", "wechat", "pub_startup")
+    tracking_service.submit_lead(record.id, "baizhi-01", "wechat", "pub_startup", "18800001111")
+    tracking_service.settings.resolved_lead_export_path.unlink()
+
+    assert tracking_service.sync_excel() is True
+    workbook = load_workbook(tracking_service.settings.resolved_lead_export_path, read_only=True, data_only=True)
+    assert len(list(workbook.active.values)) == 2
+    workbook.close()

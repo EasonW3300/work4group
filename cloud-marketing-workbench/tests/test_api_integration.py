@@ -5,6 +5,7 @@ import io
 import time
 
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from PIL import Image
 
 
@@ -75,7 +76,7 @@ def test_same_origin_api_generate_edit_save_and_static_pages(tmp_path, monkeypat
             "status": "recorded",
             "masked_mobile": "138****8000",
             "redirect_url": "https://monkeyscan-ai.com/",
-            "excel_synced": False,
+            "excel_synced": True,
         }
         assert "13800138000" not in lead_response.text
         assert client.post("/api/tracking/leads", json=lead_payload).json()["status"] == "duplicate"
@@ -111,6 +112,15 @@ def test_same_origin_api_generate_edit_save_and_static_pages(tmp_path, monkeypat
         assert "innerHTML" not in lead_script.text
         assert "localStorage" not in lead_script.text
 
+        lead_export = tmp_path / "leads.xlsx"
+        assert lead_export.is_file()
+        workbook = load_workbook(lead_export, read_only=True, data_only=True)
+        assert list(workbook.active.values) == [
+            ("手机号", "产品名", "社交平台名", "来源", "提交时间"),
+            ("13800138000", "MonkeyScan", "小红书", "pub_api_001", lead_export_time(api_module.database)),
+        ]
+        workbook.close()
+
         campaign = client.get("/api/campaigns/by-product/baichuan-01").json()
         channel = campaign["channels"]["xiaohongshu"]["draft"]
         save = client.put(
@@ -139,3 +149,7 @@ def test_same_origin_api_generate_edit_save_and_static_pages(tmp_path, monkeypat
         assert editor.status_code == 200
         assert "AI 调整助手" in editor.text
         assert client.get("/../requirements.txt").status_code == 404
+
+
+def lead_export_time(database) -> str:
+    return database.one("SELECT submitted_at FROM lead_submissions WHERE mobile_hash IS NOT NULL")["submitted_at"]

@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
@@ -98,9 +99,24 @@ def hash_mobile(mobile: str) -> str:
 
 
 class LeadTrackingService:
-    def __init__(self, database: Database, settings: Settings):
+    def __init__(self, database: Database, settings: Settings, excel_exporter=None):
         self.database = database
         self.settings = settings
+        self._submission_lock = threading.RLock()
+        if excel_exporter is None:
+            from .lead_exports import LeadExcelExporter
+
+            excel_exporter = LeadExcelExporter(database, settings.resolved_lead_export_path)
+        self.excel_exporter = excel_exporter
+
+    def sync_excel(self) -> bool:
+        with self._submission_lock:
+            try:
+                self.excel_exporter.rebuild()
+                return True
+            except Exception:
+                # SQLite is the source of truth. A later submission or service start retries the full rebuild.
+                return False
 
     def create_qr_code(self, product_id: str, platform_id: str, source: str) -> TrackingQRCode:
         product = self._validated_product(product_id)
@@ -167,6 +183,17 @@ class LeadTrackingService:
         source: str,
         mobile: str,
     ) -> LeadSubmissionResult:
+        with self._submission_lock:
+            return self._submit_lead(qr_id, product_id, platform_id, source, mobile)
+
+    def _submit_lead(
+        self,
+        qr_id: str,
+        product_id: str,
+        platform_id: str,
+        source: str,
+        mobile: str,
+    ) -> LeadSubmissionResult:
         record = self.get_qr_code(qr_id)
         source = validate_source(source)
         mobile = validate_mobile(mobile)
@@ -209,6 +236,7 @@ class LeadTrackingService:
             status=status,
             masked_mobile=masked,
             redirect_url=product["official_url"],
+            excel_synced=self.sync_excel(),
         )
 
     def _validated_product(self, product_id: str) -> dict:

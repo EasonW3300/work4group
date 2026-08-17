@@ -33,6 +33,7 @@ tracking_service = LeadTrackingService(database, settings)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     export_service.cleanup()
+    tracking_service.sync_excel()
     worker.start()
     yield
     worker.stop()
