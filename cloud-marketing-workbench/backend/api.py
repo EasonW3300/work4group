@@ -3,7 +3,10 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+import os
+import secrets
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,6 +17,7 @@ from .exports import ExportService
 from .providers import create_provider
 from .service import CampaignService, ConflictError, NotFoundError
 from .worker import JobWorker
+from .publishing import PublishScheduler, PublishService
 
 # FastAPI exposes typed workflow endpoints and serves the existing frontend from the same origin.
 
@@ -25,18 +29,34 @@ provider = create_provider(settings)
 service = CampaignService(database, provider, settings)
 worker = JobWorker(database, service)
 export_service = ExportService(database, settings)
+publish_service = PublishService(database, settings.asset_dir, settings.export_dir)
+publish_scheduler = PublishScheduler(publish_service)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     export_service.cleanup()
     worker.start()
+    publish_scheduler.start()
     yield
+    publish_scheduler.stop()
     worker.stop()
 
 
 app = FastAPI(title="云产品营销内容工作台", lifespan=lifespan)
 app.mount("/assets", StaticFiles(directory=settings.asset_dir), name="assets")
+
+
+@app.middleware("http")
+async def protect_public_api(request: Request, call_next):
+    expected = os.environ.get("CLOUD_MARKETING_API_TOKEN", "")
+    host = request.headers.get("host", "").split(":", 1)[0]
+    local = host in {"127.0.0.1", "localhost", "::1", "testserver"}
+    if expected and request.url.path.startswith("/api/") and not local:
+        supplied = request.headers.get("authorization", "")
+        if not supplied.startswith("Bearer ") or not secrets.compare_digest(supplied[7:], expected):
+            return JSONResponse({"detail": "无效或缺失的 API Token"}, status_code=401)
+    return await call_next(request)
 
 
 class VersionRequest(BaseModel):
@@ -65,6 +85,28 @@ class SaveRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
+
+
+class PublishRequest(BaseModel):
+    platforms: list[str] = Field(min_length=1, max_length=4)
+
+
+class SchedulePublishRequest(PublishRequest):
+    scheduled_at: str
+    timezone: str = "Asia/Shanghai"
+
+
+class ManualAuthorizationRequest(BaseModel):
+    account_name: str = Field(default="本地授权账号", max_length=100)
+
+
+class AuthorizationStartRequest(BaseModel):
+    redirect_after: str = Field(default="/publish.html", max_length=500)
+
+
+class ManualPublishCompleteRequest(BaseModel):
+    platform_post_id: str | None = Field(default=None, max_length=200)
+    platform_post_url: str | None = Field(default=None, max_length=2000)
 
 
 def api_call(callback):
@@ -170,6 +212,85 @@ def confirm_action(action_id: str, request: Optional[ConfirmActionRequest] = Non
 @app.post("/api/chat/actions/{action_id}/cancel")
 def cancel_action(action_id: str):
     return api_call(lambda: service.resolve_action(action_id, False))
+
+
+@app.get("/api/platforms")
+def get_platforms():
+    return {"platforms": publish_service.platforms()}
+
+
+@app.post("/api/platforms/{platform}/authorize/manual")
+def authorize_manual(platform: str, request: ManualAuthorizationRequest | None = None):
+    # Temporary/manual flow for platforms without an approved official publishing API.
+    return api_call(lambda: publish_service.set_manual_authorized(platform, request.account_name if request else "本地授权账号"))
+
+
+@app.post("/api/platforms/{platform}/authorize")
+def authorize_platform(platform: str, request: AuthorizationStartRequest | None = None):
+    return api_call(lambda: publish_service.authorization_url(platform, request.redirect_after if request else "/publish.html"))
+
+
+@app.get("/api/platforms/{platform}/oauth/callback")
+def platform_oauth_callback(platform: str, code: str, state: str):
+    result = api_call(lambda: publish_service.oauth_callback(platform, code, state))
+    separator = "&" if "?" in result["redirect_after"] else "?"
+    return RedirectResponse(f"{result['redirect_after']}{separator}authorization={platform}")
+
+
+@app.delete("/api/platforms/{platform}/authorization")
+def revoke_platform(platform: str):
+    return api_call(lambda: publish_service.revoke(platform) or {"status": "UNAUTHORIZED", "platform": platform})
+
+
+@app.post("/api/campaigns/{campaign_id}/publish")
+def publish_campaign(campaign_id: str, request: PublishRequest):
+    return api_call(lambda: publish_service.create_batch(campaign_id, request.platforms))
+
+
+@app.post("/api/campaigns/{campaign_id}/schedule-publish")
+def schedule_publish(campaign_id: str, request: SchedulePublishRequest):
+    return api_call(lambda: publish_service.schedule(campaign_id, request.platforms, request.scheduled_at, request.timezone))
+
+
+@app.get("/api/scheduled-publications/{schedule_id}")
+def scheduled_publication(schedule_id: str):
+    return api_call(lambda: publish_service.schedule_view(schedule_id))
+
+
+@app.get("/api/campaigns/{campaign_id}/scheduled-publications")
+def campaign_scheduled_publications(campaign_id: str):
+    return {"schedules": publish_service.campaign_schedules(campaign_id)}
+
+
+@app.delete("/api/scheduled-publications/{schedule_id}")
+def cancel_scheduled_publication(schedule_id: str):
+    return api_call(lambda: publish_service.cancel_schedule(schedule_id))
+
+
+@app.get("/api/publish-batches/{batch_id}")
+def get_publish_batch(batch_id: str):
+    return api_call(lambda: publish_service.batch(batch_id))
+
+
+@app.get("/api/campaigns/{campaign_id}/publish-batches")
+def get_campaign_publish_batches(campaign_id: str):
+    return {"batches": publish_service.campaign_batches(campaign_id)}
+
+
+@app.post("/api/publish-attempts/{attempt_id}/retry")
+def retry_publish_attempt(attempt_id: str):
+    return api_call(lambda: publish_service.retry_attempt(attempt_id))
+
+
+@app.get("/api/publish-attempts/{attempt_id}/manual-package")
+def download_manual_package(attempt_id: str):
+    path, filename = api_call(lambda: publish_service.manual_package(attempt_id))
+    return FileResponse(path, media_type="application/zip", filename=filename)
+
+
+@app.post("/api/publish-attempts/{attempt_id}/complete-manual")
+def complete_manual_publish(attempt_id: str, request: ManualPublishCompleteRequest):
+    return api_call(lambda: publish_service.complete_manual(attempt_id, request.platform_post_id, request.platform_post_url))
 
 
 @app.post("/api/campaigns/{campaign_id}/exports")

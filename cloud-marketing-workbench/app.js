@@ -775,12 +775,14 @@
   async function initPublish() {
     const requested = getQuery('product');
     let product = null;
+    let publishCampaign = null;
     const candidates = requested ? [Data.findProduct(requested)].filter(Boolean) : Data.PRODUCTS;
     for (const candidate of candidates) {
       try {
         const campaign = await api(`/api/campaigns/by-product/${encodeURIComponent(candidate.id)}`);
         if (campaign.channels.xiaohongshu.saved || campaign.channels.general.saved) {
           product = candidate;
+          publishCampaign = campaign;
           break;
         }
       } catch (_error) {
@@ -791,6 +793,10 @@
     const empty = document.querySelector('[data-empty-state]');
     const grid = document.querySelector('[data-platform-grid]');
     const publishSelected = document.querySelector('[data-action="publish-selected"]');
+    const scheduleSelected = document.querySelector('[data-action="schedule-selected"]');
+    const scheduledAt = document.querySelector('[data-scheduled-at]');
+    const historyList = document.querySelector('[data-publish-history-list]');
+    const scheduleHistoryList = document.querySelector('[data-schedule-history-list]');
 
     if (product) {
       productHost.textContent = product.name;
@@ -800,19 +806,117 @@
       empty.hidden = false;
     }
 
+    let platformRecords = [];
+    try { platformRecords = (await api('/api/platforms')).platforms || []; } catch (error) { showToast(error.message); }
+    const selected = new Set(state.selectedPlatforms);
+    const platformNames = { xiaohongshu: '小红书', wechat: '微信公众号', bilibili: 'BiliBili', zhihu: '知乎' };
+    const publishStatusNames = {
+      QUEUED: '等待发布', UPLOADING: '正在上传', SUBMITTED: '已提交', PUBLISHED: '发布成功',
+      DRAFT_CREATED: '已保存到草稿箱', MANUAL_ACTION_REQUIRED: '等待人工发布', FAILED: '发布失败', AUTH_EXPIRED: '授权已失效'
+    };
+    async function submitPlatforms(platformIds) {
+      if (!product || !platformIds.length) return;
+      try {
+        const batch = await api(`/api/campaigns/${encodeURIComponent(publishCampaign.id)}/publish`, { method: 'POST', body: JSON.stringify({ platforms: platformIds }) });
+        showToast('发布任务已创建');
+        const result = await api(`/api/publish-batches/${encodeURIComponent(batch.id)}`);
+        showToast(result.attempts.map((attempt) => `${platformNames[attempt.platform] || attempt.platform}：${publishStatusNames[attempt.status] || attempt.status}`).join('；'));
+        await renderHistory();
+      } catch (error) { showToast(error.message); }
+    }
+    async function renderHistory() {
+      if (!publishCampaign || !historyList) return;
+      const data = await api(`/api/campaigns/${encodeURIComponent(publishCampaign.id)}/publish-batches`);
+      historyList.replaceChildren();
+      if (!data.batches.length) return historyList.append(element('p', 'text-muted', '暂无发布记录'));
+      data.batches.forEach((batch) => batch.attempts.forEach((attempt) => {
+        const row = element('article', 'publish-history-row');
+        const heading = element('div', 'publish-history-heading');
+        heading.append(element('strong', 'publish-history-platform', platformNames[attempt.platform] || attempt.platform));
+        heading.append(element('span', `publish-status publish-status-${attempt.status.toLowerCase()}`, publishStatusNames[attempt.status] || attempt.status));
+        const meta = element('div', 'publish-history-meta');
+        meta.append(element('span', '', attempt.created_at ? new Date(attempt.created_at).toLocaleString() : ''));
+        if (attempt.platform_post_id) meta.append(element('span', '', `平台 ID：${attempt.platform_post_id}`));
+        row.append(heading, meta);
+        if (attempt.error_message) row.append(element('p', 'text-muted', attempt.error_message));
+        const actions = element('div', 'publish-history-actions');
+        if (attempt.landing_url) {
+          const landing = element('a', 'btn btn-secondary', '查看落地页');
+          landing.href = attempt.landing_url;
+          landing.target = '_blank';
+          landing.rel = 'noopener';
+          actions.append(landing);
+        }
+        if (attempt.status === 'MANUAL_ACTION_REQUIRED') {
+          const download = element('a', 'btn btn-secondary', '下载人工发布包');
+          download.href = `/api/publish-attempts/${encodeURIComponent(attempt.id)}/manual-package`;
+          actions.append(download);
+          const complete = element('button', 'btn btn-primary', '标记已发布');
+          complete.type = 'button';
+          complete.addEventListener('click', async () => {
+            const platformPostUrl = window.prompt('可选：粘贴发布后的内容链接') || null;
+            try {
+              await api(`/api/publish-attempts/${encodeURIComponent(attempt.id)}/complete-manual`, { method: 'POST', body: JSON.stringify({ platform_post_url: platformPostUrl }) });
+              showToast('已记录为发布成功');
+              await renderHistory();
+            } catch (error) { showToast(error.message); }
+          });
+          actions.append(complete);
+        }
+        if (attempt.platform_post_url) {
+          const post = element('a', 'btn btn-secondary', '查看已发布内容');
+          post.href = attempt.platform_post_url;
+          post.target = '_blank';
+          post.rel = 'noopener';
+          actions.append(post);
+        }
+        if (attempt.status === 'FAILED') {
+          const retry = element('button', 'btn btn-secondary', '重新发布');
+          retry.addEventListener('click', async () => { try { await api(`/api/publish-attempts/${attempt.id}/retry`, { method: 'POST' }); await renderHistory(); } catch (error) { showToast(error.message); } });
+          actions.append(retry);
+        }
+        if (actions.childElementCount) row.append(actions);
+        historyList.append(row);
+      }));
+    }
+    async function renderSchedules() {
+      if (!publishCampaign || !scheduleHistoryList) return;
+      const data = await api(`/api/campaigns/${encodeURIComponent(publishCampaign.id)}/scheduled-publications`);
+      scheduleHistoryList.replaceChildren();
+      if (!data.schedules.length) return scheduleHistoryList.append(element('p', 'text-muted', '暂无定时任务'));
+      const names = { SCHEDULED: '等待执行', PROCESSING: '正在执行', COMPLETED: '执行完成', COMPLETED_PARTIAL: '部分完成', FAILED: '执行失败', CANCELLED: '已取消' };
+      data.schedules.forEach((schedule) => {
+        const row = element('article', 'publish-history-row schedule-history-row');
+        const heading = element('div', 'publish-history-heading');
+        heading.append(element('strong', 'publish-history-platform', '定时发布任务'));
+        heading.append(element('span', `publish-status publish-status-${schedule.status.toLowerCase()}`, names[schedule.status] || schedule.status));
+        const meta = element('div', 'publish-history-meta');
+        meta.append(element('span', '', `执行时间：${new Date(schedule.scheduled_at).toLocaleString()}`));
+        meta.append(element('span', '', `平台：${schedule.platforms.map((id) => platformNames[id] || id).join('、')}`));
+        row.append(heading, meta);
+        if (schedule.error) row.append(element('p', 'text-muted', schedule.error));
+        if (schedule.status === 'SCHEDULED') {
+          const cancel = element('button', 'btn btn-secondary', '取消定时任务');
+          cancel.type = 'button';
+          cancel.addEventListener('click', async () => { try { await api(`/api/scheduled-publications/${encodeURIComponent(schedule.id)}`, { method: 'DELETE' }); await renderSchedules(); } catch (error) { showToast(error.message); } });
+          row.append(cancel);
+        }
+        scheduleHistoryList.append(row);
+      });
+    }
     function renderPlatforms() {
       grid.replaceChildren();
-      Data.PLATFORMS.forEach((platform) => {
-        const authenticated = state.platformAuth[platform.id];
-        const selected = state.selectedPlatforms.includes(platform.id);
-        const card = element('article', `card platform-card${selected ? ' is-selected' : ''}`);
+      platformRecords.forEach((platform) => {
+        const authenticated = platform.authenticated;
+        const isSelected = selected.has(platform.id);
+        const card = element('article', `card platform-card${isSelected ? ' is-selected' : ''}`);
         card.dataset.platformCard = platform.id;
         card.dataset.odId = `platform-card-${platform.id}`;
         const head = element('div', 'platform-card-head');
         const selectWrap = element('label', 'platform-select-wrap');
         const select = element('input', 'platform-select');
         select.type = 'checkbox';
-        select.checked = selected;
+        select.checked = isSelected;
         select.disabled = !authenticated;
         select.dataset.platformSelect = platform.id;
         select.dataset.odId = `platform-select-${platform.id}`;
@@ -820,9 +924,9 @@
         selectWrap.append(select);
         const identity = element('div');
         const title = element('h3', '', platform.name);
-        const status = element('p', 'text-meta', authenticated ? '已登录' : '未登录');
+        const status = element('p', 'text-meta', authenticated ? `已登录${platform.account_name ? ` · ${platform.account_name}` : ''}` : platform.mode === 'manual' ? '人工发布模式' : '未登录');
         identity.append(title, status);
-        const login = element('button', 'btn btn-secondary', authenticated ? '退出登录' : '登录');
+        const login = element('button', 'btn btn-secondary', authenticated ? '退出登录' : platform.mode === 'manual' ? '授权账号' : '登录');
         login.type = 'button';
         login.dataset.action = 'login';
         login.dataset.odId = `login-${platform.id}`;
@@ -832,31 +936,49 @@
         publish.dataset.action = 'publish-one';
         publish.dataset.odId = `publish-${platform.id}`;
         // 多平台已选时统一通过“一键发布”提交，避免同一平台误走单独发布流程。
-        publish.disabled = !authenticated || !product || (selected && state.selectedPlatforms.length >= 2);
+        publish.disabled = !authenticated || !product || (isSelected && selected.size >= 2);
 
-        login.addEventListener('click', () => {
-          persist(State.setPlatformAuthenticated(state, platform.id, !authenticated));
-          showToast(`${platform.name}${authenticated ? '已退出模拟登录' : '已完成模拟登录'}`);
-          renderPlatforms();
+        login.addEventListener('click', async () => {
+          try {
+            if (authenticated) await api(`/api/platforms/${platform.id}/authorization`, { method: 'DELETE' });
+            else if (platform.oauth_available) {
+              const result = await api(`/api/platforms/${platform.id}/authorize`, { method: 'POST', body: JSON.stringify({ redirect_after: `${location.pathname}${location.search}` }) });
+              location.assign(result.authorization_url);
+              return;
+            } else await api(`/api/platforms/${platform.id}/authorize/manual`, { method: 'POST', body: JSON.stringify({}) });
+            if (authenticated) selected.delete(platform.id);
+            platformRecords = (await api('/api/platforms')).platforms || [];
+            renderPlatforms();
+          } catch (error) { showToast(error.message); }
         });
         select.addEventListener('change', () => {
-          persist(State.togglePlatformSelection(state, platform.id));
+          if (select.checked) selected.add(platform.id); else selected.delete(platform.id);
           renderPlatforms();
         });
-        publish.addEventListener('click', () => showToast(`已提交［${product.name}］至［${platform.name}］（演示）`));
+        publish.addEventListener('click', () => submitPlatforms([platform.id]));
         card.append(head, publish);
         grid.append(card);
       });
-      publishSelected.disabled = !product || state.selectedPlatforms.length === 0;
+      publishSelected.disabled = !product || selected.size === 0;
+      scheduleSelected.disabled = !product || selected.size === 0;
     }
 
     publishSelected.addEventListener('click', () => {
-      if (!product) return;
-      const names = Data.PLATFORMS.filter((platform) => state.selectedPlatforms.includes(platform.id)).map((platform) => platform.name);
-      if (!names.length) return;
-      showToast(`已将［${product.name}］提交至：${names.join('、')}（演示）`);
+      submitPlatforms([...selected]);
+    });
+    scheduleSelected.addEventListener('click', async () => {
+      if (!publishCampaign || !selected.size || !scheduledAt.value) return showToast('请选择定时发布时间');
+      try {
+        const result = await api(`/api/campaigns/${encodeURIComponent(publishCampaign.id)}/schedule-publish`, {
+          method: 'POST', body: JSON.stringify({ platforms: [...selected], scheduled_at: new Date(scheduledAt.value).toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+        });
+        showToast(`定时发布已创建：${new Date(result.scheduled_at).toLocaleString()}`);
+        await renderSchedules();
+      } catch (error) { showToast(error.message); }
     });
     renderPlatforms();
+    renderHistory().catch((error) => showToast(error.message));
+    renderSchedules().catch((error) => showToast(error.message));
   }
 
   const initializers = {

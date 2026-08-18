@@ -88,11 +88,53 @@ CREATE TABLE IF NOT EXISTS exports (
   id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   manifest_json TEXT NOT NULL, archive_path TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS platform_accounts (
+  id TEXT PRIMARY KEY, platform TEXT NOT NULL UNIQUE, external_account_id TEXT,
+  account_name TEXT, auth_status TEXT NOT NULL, access_token TEXT,
+  refresh_token TEXT, token_expires_at TEXT, refresh_expires_at TEXT,
+  scopes_json TEXT NOT NULL DEFAULT '[]', metadata_json TEXT NOT NULL DEFAULT '{}',
+  last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS platform_oauth_states (
+  state TEXT PRIMARY KEY, platform TEXT NOT NULL, redirect_after TEXT NOT NULL,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS publish_batches (
+  id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  requested_platforms_json TEXT NOT NULL, status TEXT NOT NULL,
+  created_at TEXT NOT NULL, completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS publish_attempts (
+  id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES publish_batches(id) ON DELETE CASCADE,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE, platform TEXT NOT NULL,
+  channel TEXT NOT NULL, channel_version_id TEXT, status TEXT NOT NULL,
+  landing_url TEXT, qr_asset_id TEXT, publish_asset_id TEXT,
+  platform_post_id TEXT, platform_post_url TEXT, error_code TEXT, error_message TEXT,
+  request_json TEXT NOT NULL DEFAULT '{}', response_json TEXT NOT NULL DEFAULT '{}',
+  idempotency_key TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, started_at TEXT,
+  published_at TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scheduled_publications (
+  id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  platforms_json TEXT NOT NULL, scheduled_at TEXT NOT NULL, timezone TEXT NOT NULL,
+  status TEXT NOT NULL, batch_id TEXT REFERENCES publish_batches(id) ON DELETE SET NULL,
+  error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS publication_fingerprints (
+  id TEXT PRIMARY KEY, platform TEXT NOT NULL, campaign_id TEXT NOT NULL,
+  channel_version_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+  publish_attempt_id TEXT, created_at TEXT NOT NULL,
+  UNIQUE(platform, fingerprint)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_campaign_product ON campaigns(product_id);
 CREATE INDEX IF NOT EXISTS idx_versions_campaign_channel ON channel_versions(campaign_id, channel, created_at);
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_job ON prompt_executions(job_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_campaign ON prompt_executions(campaign_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_prompt_executions_version ON prompt_executions(version_id);
+CREATE INDEX IF NOT EXISTS idx_publish_attempts_batch ON publish_attempts(batch_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_publish_attempts_campaign ON publish_attempts(campaign_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_publications(status, scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_state_expiry ON platform_oauth_states(expires_at);
 """
 
 
@@ -136,7 +178,11 @@ class Database:
                     (product["id"], product["source_id"], product["name"], json.dumps(product, ensure_ascii=False), now),
                 )
             connection.execute(
-                "UPDATE generation_jobs SET status='FAILED_RETRYABLE', error='服务重启中断任务', updated_at=? WHERE status='RUNNING'",
+                "UPDATE generation_jobs SET status='FAILED_RETRYABLE', error='服务重启中断任务', updated_at=? WHERE status IN ('RUNNING','QUEUED')",
+                (now,),
+            )
+            connection.execute(
+                "UPDATE scheduled_publications SET status='SCHEDULED',error='服务重启后重新排队',updated_at=? WHERE status='PROCESSING'",
                 (now,),
             )
 

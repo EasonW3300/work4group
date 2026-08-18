@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from abc import ABC, abstractmethod
 from io import BytesIO
 from typing import Any
@@ -274,7 +275,14 @@ class OpenAIProvider(MockProvider):
     ):
         from openai import OpenAI
 
-        self.client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+        self.client = OpenAI(
+            api_key=os.environ.get("OPENAI_API_KEY"),
+            base_url=os.environ.get("OPENAI_BASE_URL") or None,
+            timeout=240.0,
+        )
+        image_base_url = os.environ.get("IMAGE_API_BASE_URL")
+        image_api_key = os.environ.get("IMAGE_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        self.image_client = OpenAI(api_key=image_api_key, base_url=image_base_url) if image_base_url else self.client
         self.text_model = text_model
         self.image_model = image_model
         self.copy_model = copy_model or text_model
@@ -282,11 +290,18 @@ class OpenAIProvider(MockProvider):
         self.visual_review_model = visual_review_model or text_model
         self.bundle_review_model = bundle_review_model or text_model
 
+    def _completion_text(self, model: str, content: str | list[dict[str, object]]) -> str:
+        if hasattr(self.client, "responses"):
+            response = self.client.responses.create(model=model, input=content)
+            return response.output_text or ""
+        response = self.client.chat.completions.create(model=model, messages=[{"role": "user", "content": content}])
+        return response.choices[0].message.content or ""
+
     def generate_copy(self, prompt: str, product: dict, channel: str, revision: int) -> dict:
         return self.generate_copy_call(prompt, product, channel, revision).value
 
     def generate_copy_call(self, prompt: str, product: dict, channel: str, revision: int) -> ProviderCall:
-        raw = self.client.responses.create(model=self.copy_model, input=prompt).output_text
+        raw = self._completion_text(self.copy_model, prompt)
         try:
             value = _normalize_generated_copy(_parse_json_text(raw), self.copy_model)
         except Exception as error:
@@ -294,21 +309,71 @@ class OpenAIProvider(MockProvider):
         return ProviderCall(value, raw, self.copy_model, parsed=value)
 
     def generate_background(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> bytes:
-        return self.generate_background_call(prompt, product, channel, size, revision).value
-
-    def generate_background_call(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> ProviderCall:
-        response = self.client.images.generate(model=self.image_model, prompt=prompt, size="1024x1536" if channel == "xiaohongshu" else "1024x1024")
+        # Normal configured instances may opt into a fixed image for local flow testing. Lightweight
+        # provider instances used by contract tests should still exercise their supplied image client.
+        fixed_image_path = os.environ.get("FIXED_TEST_IMAGE_PATH") if hasattr(self, "image_client") else None
+        if fixed_image_path:
+            path = os.path.abspath(fixed_image_path)
+            if not os.path.isfile(path):
+                raise RuntimeError("固定测试图片不存在")
+            with open(path, "rb") as image_file:
+                return image_file.read()
+        # Contract tests may construct a lightweight provider with a stub client while the
+        # developer's .env contains a real endpoint; never let that ambient setting bypass the stub.
+        native_endpoint = os.environ.get("IMAGE_API_ENDPOINT") if hasattr(self, "image_client") else None
+        if native_endpoint:
+            width, height = size
+            if native_endpoint.rstrip("/").endswith("/text_to_image"):
+                headers = {"Authorization": f"Bearer {os.environ.get('IMAGE_API_KEY', '')}", "Content-Type": "application/json"}
+                response = httpx.post(native_endpoint, headers=headers, json={"prompt": prompt, "width": width, "height": height}, timeout=30)
+                response.raise_for_status()
+                task_id = response.json().get("data", {}).get("task_id")
+                if not task_id:
+                    raise RuntimeError("图像网关未返回 task_id")
+                task_endpoint = f"{native_endpoint.rsplit('/', 1)[0]}/tasks/{task_id}"
+                for _ in range(120):
+                    task_response = httpx.get(task_endpoint, headers=headers, timeout=30)
+                    task_response.raise_for_status()
+                    task_data = task_response.json().get("data", {})
+                    image_urls = task_data.get("image_urls") or []
+                    if image_urls:
+                        image_response = httpx.get(image_urls[0], timeout=120)
+                        image_response.raise_for_status()
+                        return image_response.content
+                    if task_data.get("status") in {"failed", "error"}:
+                        raise RuntimeError(task_data.get("error") or "图像生成任务失败")
+                    time.sleep(2)
+                raise TimeoutError("图像生成任务轮询超时")
+            response = httpx.post(native_endpoint, headers={"Authorization": f"Bearer {os.environ.get('IMAGE_API_KEY', '')}", "Content-Type": "application/json"}, json={
+                "model": self.image_model,
+                "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
+                "parameters": {"size": f"{width}*{height}", "n": 1, "watermark": False},
+                }, timeout=240)
+            response.raise_for_status()
+            data = response.json()
+            item = data["output"]["choices"][0]["message"]["content"][0]
+            image_url = item.get("image") or item.get("image_url")
+            if not image_url:
+                raise RuntimeError("千问原生生图接口未返回图片地址")
+            image_response = httpx.get(image_url, timeout=120)
+            image_response.raise_for_status()
+            return image_response.content
+        image_client = getattr(self, "image_client", self.client)
+        response = image_client.images.generate(model=self.image_model, prompt=prompt, size="1024x1536" if channel == "xiaohongshu" else "1024x1024")
         item = response.data[0]
         if getattr(item, "b64_json", None):
-            value = base64.b64decode(item.b64_json)
-            metadata = {
-                "sha256": hashlib.sha256(value).hexdigest(),
-                "bytes": len(value),
-                "width": size[0],
-                "height": size[1],
-            }
-            return ProviderCall(value, json.dumps(metadata, ensure_ascii=False), self.image_model, parsed=metadata)
+            return base64.b64decode(item.b64_json)
         raise RuntimeError("图像接口未返回可用的 base64 图片")
+
+    def generate_background_call(self, prompt: str, product: dict, channel: str, size: tuple[int, int], revision: int) -> ProviderCall:
+        value = self.generate_background(prompt, product, channel, size, revision)
+        metadata = {
+            "sha256": hashlib.sha256(value).hexdigest(),
+            "bytes": len(value),
+            "width": size[0],
+            "height": size[1],
+        }
+        return ProviderCall(value, json.dumps(metadata, ensure_ascii=False), self.image_model, parsed=metadata)
 
     def route_chat(self, message: str, campaign: dict) -> dict:
         # The model proposes a constrained operation only; CampaignService owns confirmation and writes.
@@ -319,8 +384,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
 与营销图片、标题、文案调整无关时使用 REJECT，reply 必须是“很抱歉，您的输出不涉及图片或文案的内容调整”。目标或渠道不明确时必须 CLARIFY；你只能提出计划，不能声称已修改数据。
 当前数据：{context}
 用户要求：{message}"""
-        response = self.client.responses.create(model=self.text_model, input=prompt)
-        payload = json.loads(response.output_text)
+        payload = json.loads(self._completion_text(self.text_model, prompt))
         if payload.get("type") not in {"ADJUST_FIELDS", "REGENERATE_BUNDLE", "CLARIFY", "REJECT"}:
             raise RuntimeError("路由模型返回了不支持的操作")
         if payload["type"] == "REJECT":
@@ -339,7 +403,7 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
 
     def review_copy_call(self, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
         prompt = review_prompt("COPY", product, channel, title, copy).text
-        raw = self.client.responses.create(model=self.copy_review_model, input=prompt).output_text
+        raw = self._completion_text(self.copy_review_model, prompt)
         try:
             value = _parse_json_text(raw)
         except Exception as error:
@@ -352,14 +416,10 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
     def review_visual_call(self, image_bytes: bytes, product: dict, channel: str) -> ProviderCall:
         encoded = base64.b64encode(image_bytes).decode("ascii")
         prompt = review_prompt("VISUAL", product, channel).text
-        response = self.client.responses.create(
-            model=self.visual_review_model,
-            input=[{"role": "user", "content": [
-                {"type": "input_text", "text": prompt},
-                {"type": "input_image", "image_url": f"data:image/png;base64,{encoded}"},
-            ]}],
-        )
-        raw = response.output_text
+        raw = self._completion_text(self.visual_review_model, [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+        ])
         try:
             value = _parse_json_text(raw)
         except Exception as error:
@@ -372,10 +432,10 @@ type 只能是 ADJUST_FIELDS、REGENERATE_BUNDLE、CLARIFY、REJECT；channel �
     def review_bundle_call(self, image_bytes: bytes, title: str, copy: str, product: dict, channel: str) -> ProviderCall:
         encoded = base64.b64encode(image_bytes).decode("ascii")
         prompt = review_prompt("BUNDLE", product, channel, title, copy).text
-        response = self.client.responses.create(model=self.bundle_review_model, input=[{"role": "user", "content": [
-            {"type": "input_text", "text": prompt}, {"type": "input_image", "image_url": f"data:image/png;base64,{encoded}"},
-        ]}])
-        raw = response.output_text
+        raw = self._completion_text(self.bundle_review_model, [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+        ])
         try:
             value = _parse_json_text(raw)
         except Exception as error:

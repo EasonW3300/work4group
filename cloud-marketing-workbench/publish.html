@@ -24,20 +24,30 @@
 
         <section class="card empty-state" data-empty-state hidden data-od-id="publish-empty-state">
           <h2>尚无可发布的营销内容</h2>
-          <p>你仍可体验平台模拟登录，但所有发布操作会保持禁用。</p>
+          <p>请先保存营销内容，再选择平台进行授权或准备人工发布素材。</p>
           <a class="btn btn-secondary" href="home.html" data-od-id="publish-empty-products">返回产品中心生成内容</a>
         </section>
 
         <section aria-labelledby="platform-heading" data-od-id="platform-selection">
           <h2 id="platform-heading">社交平台</h2>
-          <p class="text-muted">未登录的平台不可选择或发布；登录后可多选并一键提交。</p>
+          <p class="text-muted">平台状态来自后端；已授权平台可单独发布或多选后一键提交。</p>
           <div class="platform-grid" data-platform-grid data-od-id="platform-grid"></div>
         </section>
 
         <div class="publish-footer" data-od-id="publish-footer">
+          <label>定时发布 <input type="datetime-local" data-scheduled-at></label>
+          <button class="btn btn-secondary" type="button" data-action="schedule-selected" disabled>定时发布</button>
           <button class="btn btn-primary" type="button" data-action="publish-selected" data-od-id="publish-selected" disabled>一键发布</button>
         </div>
-        <p class="demo-note" data-od-id="publish-demo-notice">登录与发布均为本地模拟，不会连接账号、上传内容或向外部平台发出请求。</p>
+        <p class="demo-note" data-od-id="publish-demo-notice">平台授权和发布状态由后端记录；未开放官方发布接口的平台将生成独立人工发布任务。</p>
+        <section class="card" data-publish-history>
+          <h2>发布记录</h2>
+          <div data-publish-history-list><p class="text-muted">暂无发布记录</p></div>
+        </section>
+        <section class="card" data-schedule-history>
+          <h2>定时任务</h2>
+          <div data-schedule-history-list><p class="text-muted">暂无定时任务</p></div>
+        </section>
       </div>
     </main>
   </div>
@@ -45,6 +55,6 @@
   <div class="toast-region" aria-live="polite" aria-atomic="false" data-toast-region></div>
   <script src="product-data.js"></script>
   <script src="state.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=publish-v8"></script>
 </body>
 </html>

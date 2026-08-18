@@ -8,6 +8,12 @@ from dotenv import load_dotenv
 
 # Path centralizes database, generated-asset, and frontend locations so tests can isolate all writes.
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# Load files once at module import. Re-loading inside from_env would repopulate values deliberately
+# removed by tests, subprocesses, or callers that need an isolated configuration snapshot.
+load_dotenv(_PROJECT_ROOT / ".env", override=False)
+load_dotenv(_PROJECT_ROOT.parent / ".env", override=False)
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -35,10 +41,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        root = Path(__file__).resolve().parents[1]
-        # A project-local file takes precedence; the workspace-level file remains compatible with the existing layout.
-        load_dotenv(root / ".env", override=False)
-        load_dotenv(root.parent / ".env", override=False)
+        root = _PROJECT_ROOT
         data = Path(os.environ.get("CLOUD_MARKETING_DATA_DIR", root / "backend" / "data"))
         provider = os.environ.get("CLOUD_MARKETING_PROVIDER", "mock").lower()
         text_model = os.environ.get("CLOUD_MARKETING_TEXT_MODEL", "gpt-5.6-terra")

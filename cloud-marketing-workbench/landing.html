@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>云产品营销落地页</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="page-main">
+    <section class="card empty-state">
+      <p class="eyebrow">云产品营销工作台</p>
+      <h1>了解产品详情</h1>
+      <p class="lead">该链接由发布平台专属二维码生成，可用于区分渠道访问。</p>
+      <a class="btn btn-primary" data-product-link href="products.html">查看产品信息</a>
+    </section>
+  </main>
+  <script>
+    const query = new URLSearchParams(location.search);
+    const product = query.get('product');
+    if (product) document.querySelector('[data-product-link]').href = `products.html?product=${encodeURIComponent(product)}`;
+  </script>
+</body>
+</html>
